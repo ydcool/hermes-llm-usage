@@ -154,7 +154,8 @@ hermes-llm-usage/
 ## 开发
 
 ```bash
-hermes plugins validate .                                  # 清单 / 入口 / 安全扫描 / desktop SDK 面
+hermes plugins validate . --install-deps                   # 清单 / 入口 / 安全扫描 / desktop SDK 面（必须零 warning）
+node scripts/check-i18n.mjs                                # i18n：en/zh 键集合一致 + MESSAGES 外无硬编码用户文案
 python3 -m py_compile dashboard/plugin_api.py
 cp desktop/plugin.js /tmp/chk.mjs && node --check /tmp/chk.mjs
 ```

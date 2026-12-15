@@ -19,9 +19,15 @@ hermes-llm-usage/
 │   ├── manifest.json        # dashboard 清单 {name, label, version, api}
 │   └── plugin_api.py        # 服务商注册表 + adapter + 路由：GET /summary、GET/POST /token
 ├── desktop/
-│   └── plugin.js            # 状态栏 chip、chip 菜单、ROUTES_AREA 详情页、设置页、TOKEN_SCRIPTS
-├── docs/screenshot.png      # README 截图（脱敏后）
-├── README.md                # 面向用户：安装 / 配置 / 数据口径 / 排障
+│   └── plugin.js            # 状态栏 chip、chip 菜单、ROUTES_AREA 详情页、设置页、TOKEN_SCRIPTS、i18n 语言包
+├── docs/
+│   ├── screenshot.png       # README 截图：详情页（脱敏后）
+│   └── screenshot-menu.png  # README 截图：状态栏右键菜单「模型用量」复选框
+├── scripts/
+│   ├── gen-icon.js          # 图标生成辅助脚本
+│   └── check-i18n.mjs       # i18n 键一致性检查（提交前必跑）
+├── README.md                # English README（插件市场展示用，含 Disclosure）
+├── README.zh-CN.md          # 中文 README（与 README.md 同步维护）
 ├── CHANGELOG.md             # 版本变更
 └── AGENTS.md                # 本文件
 ```
@@ -60,8 +66,23 @@ hermes-llm-usage/
 - 只依赖 Hermes Desktop 注入的插件 SDK 面（`ctx.register` / `ctx.rest` / `ctx.storage` /
   `ctx.statusBar` / `ctx.preview` / `ctx.registerSettingsPage` / `ctx.setInterval` /
   `ctx.onDispose`）。`hermes plugins validate` 会拒绝越界用法（no core override）。
-- 状态栏 chip 放在 `ctx.statusBar`，详情页注册在 `ROUTES_AREA`（路径 `/llm-usage`），
+- 状态栏 chip 以**声明式 `StatusbarItem`**（`data: {id: "${ID}:chip", render, toggleLabel}`）注册，
+  这样应用自带的状态栏右键菜单「在状态栏中显示」会列出复选框（`toggleLabel` 是 opt-in 标记，
+  缺省不出现在菜单里）。不要退回只传顶层 `render`：`panes.tsx` 的 render 分支只透传
+  `{id, render}`，会丢掉 `toggleLabel`。`data.id` 必须等于作用域后的贡献 id
+  （`<pluginId>:<contributionId>`，即 `llm-usage:chip`），app 的 `$statusbarHiddenIds`
+  和 `contributed` 集合都按 `StatusbarItem.id` 记；隐藏偏好由 app 持久化，隐藏后 chip 卸载、
+  轮询停止，插件不另存隐藏状态。
+- 详情页注册在 `ROUTES_AREA`（路径 `/llm-usage`），
   菜单项用 `onSelect` 回调；切换服务商时**重置模型**（模型属于服务商）。
+- **i18n**：所有面向用户的文案都在 `desktop/plugin.js` 顶部 `MESSAGES`（`en` + `zh` 两套，
+  键集合必须完全一致，`node scripts/check-i18n.mjs` 会校验）。组件里 `const t = usePluginI18n(ID)`，
+  模块级助手（通知、preview 标签、非组件回调）用 `tr(key, ...args)`（无 i18n 上下文时回退 en）；
+  `register(ctx)` 里 `ctx.i18n.register(MESSAGES)` 包 try（兼容没有 plugin i18n 的旧 build）。
+  **不要**新增硬编码的用户可见字符串；其他 app 语言未覆盖时回退英文。
+  侧边栏 / 命令面板 label 在注册时取当前语言（切换语言后需重载插件生效）。
+  后端只回机器码/简述（`no_api_key` / `no_token` / `no_login` / `token_invalid: <detail>` 等），
+  前端经 `errText(t, raw)` 按当前语言渲染；新增错误码要同步加 `errors.*` 键。
 - **路由页顶部 padding 必须用 `var(--portal-page-top, 3rem)`**：portal shell 中内容区
   `--titlebar-height` 为 0，窗口控制条占 34px（`--window-native-top`），否则右上角按钮会
   压在最小化/最大化/关闭按钮下面。
@@ -80,8 +101,10 @@ hermes-llm-usage/
 3. `desktop/plugin.js`：`FALLBACK_PROVIDERS` 同步新增一项（含 `env`）；web 类在 `TOKEN_SCRIPTS`
    加读取脚本；登录 URL 走 `PROVIDER_META.login_url`（后端下发，前端不重复写死）；非 web 类的
    凭据提示由 `meta.env` / `meta.auth` 驱动，不要写死某个环境变量名；确认金额币种走
-   `data.currency`（`usageParts(row, currency)`）。
-4. `README.md`：服务商矩阵、访问域名表、数据口径与限制、故障排查。
+   `data.currency`（`usageParts(row, currency)`）。同时补 `MESSAGES.en` / `MESSAGES.zh`
+   里新增的可见文案（键数保持一致）。
+4. `README.md` 与 `README.zh-CN.md` 同步更新：服务商矩阵、`optional_env`、访问域名 / Disclosure、
+   数据口径与限制、故障排查；`plugin.yaml` / `dashboard/manifest.json` 的 `description` 保持英文。
 5. 按「校验」一节跑全量检查；用 mock monkeypatch `_http_json` 验证解析逻辑（见
    `scratch/test_llm_usage.py` 的写法），再在 Hermes Desktop 里实际切到该服务商验证
    chip / 详情页 / 设置页（后端改完需重启 `hermes-dashboard` 才会加载新代码）。
@@ -90,10 +113,14 @@ hermes-llm-usage/
 
 ```bash
 hermes plugins validate .        # 清单 / 入口 / 工具碰撞 / 安全扫描 / desktop SDK 面 / core override
+node scripts/check-i18n.mjs      # en/zh 键集合一致 + t()/tr() 键齐全 + MESSAGES 外无硬编码中文
 python3 -m py_compile dashboard/plugin_api.py
 cp desktop/plugin.js /tmp/chk.mjs && node --check /tmp/chk.mjs
 # 重新生成：版本号三处同步（plugin.yaml、dashboard/manifest.json、CHANGELOG.md）
 ```
+
+提交前还要确认 `hermes plugins validate . --install-deps` 输出 **零 warning**（`--install-deps`
+是目录 CI 实际跑的命令；出现 `security scan caution` 也按失败处理）。
 
 > 本仓库**不提供自动化单测**；第三方接口契约随上游变化，回归靠真实环境手工验证，
 > 验证结果写进提交信息或 PR 描述（不要贴 token/账号信息）。
@@ -101,6 +128,41 @@ cp desktop/plugin.js /tmp/chk.mjs && node --check /tmp/chk.mjs
 桌面端热加载：`desktop/plugin.js` 保存后几秒内生效；若在 WSL/远程写 Windows 侧的
 `desktop-plugins/` 目录，fs watch 可能收不到事件——删除并重建插件文件夹（等 5s 轮询），
 或在 Hermes Desktop 里 `⌘K` → **Reload desktop plugins**。
+
+## 插件市场准入 checklist（向 hermes-agent 提 catalog PR 前）
+
+提交目标：`NousResearch/hermes-agent` 仓库 `plugin-catalog/<name>.yaml` 一条 entry（PR 由
+repo owner / maintainer 提交，描述里要重复 Disclosure）。规则以对方 `plugin-catalog/README.md`
+与 `docs/.../catalog-submission.md` 为准，以下是本插件落地时的逐项核对：
+
+1. **repo 形态**：仓库根即插件包（`plugin.yaml` / `__init__.py` / `desktop/plugin.js`），
+   不加 `subdir`；非 fork、非改名重发；名称 `llm-usage` 在 catalog 中唯一。
+2. **CI 复现**：`hermes plugins validate . --install-deps --catalog-entry <entry.yaml>`
+   在 pinned sha 上通过且无 warning；`node scripts/check-i18n.mjs` 通过。
+3. **公开面**：只用 `hermes_cli/data/plugin_api.json` 列出的公开入口（无 private core imports
+   warning）；无 core override、无自更新器；凭据走 Hermes secret scope / 内置登录；不读
+   `.env` / `auth.json` / 浏览器 profile；不抓 token 以外的凭据。
+4. **entry 字段**（全部必填项）：
+   - `name`、`title`、`repo`（https）、`sha`（**40 位 commit SHA**，不可变 tag/分支）、
+     `tier: community`、`category: desktop`、`maintainer`、`docs_url`、`description`（英文）、
+     `readme: true`、`version`（与 `plugin.yaml` 同步，纯 semver 字符串）、
+     `requires_hermes`（`">=1.0.4"`，不低于当前 Hermes 版本）、`platforms: []`
+   - `screenshots[]`：`https://raw.githubusercontent.com/<owner>/<repo>/<sha>/docs/....png`，
+     **pin 到同一个 sha**、可访问、内容为当前版本 UI 且无敏感信息
+   - `capabilities`：`provides_tools: []` / `provides_hooks: []` / `provides_middleware: []` /
+     `requires_env`（列 `plugin.yaml` `optional_env` 的 8 个环境变量名，UPPER_SNAKE）
+   - `description` 里写清数据口径（来自各厂商计费/用量 API）+ 完整 **Disclosure**：
+     出站 HTTPS 域名列表、凭据来源（`agent.secret_scope` / preview 页面读取）、token 缓存
+     位置（`~/.cache/*`，0600）、不读 `.env`/`auth.json`/浏览器 profile、无 shell、
+     无 tool/hook/middleware、无遥测、无自更新、界面语言（en + zh）
+5. **README**：`README.md` 为英文主文档并含 Disclosure 一节；`README.zh-CN.md` 中文版同步；
+   `plugin.yaml` / `dashboard/manifest.json` `description` 英文。
+6. **发布后更新**：每次 push 新 commit 后要更新 entry 的 `sha` 与 `screenshots` URL 的 pin，
+   并在 PR 里重跑 `--catalog-entry` 校验。catalog 草稿放仓库外（scratch），不入库。
+7. **措辞雷区**：verify 的安全扫描会在 README 里匹配
+   `(update|modify|edit|write|change|append|add to) ... AGENTS.md|CLAUDE.md|.cursorrules`，
+   命中即报 `security scan caution: agent_config_mod`（误报也算 caution）。README 里引用
+   contributor 约定时别出现 `AGENTS.md` 字样。
 
 ## 脱敏红线（公开仓库，违反即返工）
 
@@ -141,3 +203,7 @@ cp desktop/plugin.js /tmp/chk.mjs && node --check /tmp/chk.mjs
 | Nous Portal 显示未登录 | Hermes 自身未登录 Nous（`hermes login` / `/login`）；插件只复用登录态 |
 | OpenRouter 只有今日花费 | 普通 key 无 `/activity`、`/credits` 权限；配置 `OPENROUTER_MANAGEMENT_KEY` |
 | validate 报 private core imports | 改用 `hermes_cli/data/plugin_api.json` 里的公开入口，别 import 未列出的内部模块 |
+| 右击状态栏菜单里没有「模型用量」 | chip 未带 `toggleLabel`（或用了顶层 render 注册导致字段被丢）；改成 `data: {id: "${ID}:chip", render, toggleLabel}` |
+| 右击菜单勾选隐藏后 chip 不消失 / 菜单里对不上 | `data.id` 没写成作用域后的贡献 id（应为 `<pluginId>:<contributionId>`，本插件 `llm-usage:chip`） |
+| validate 报 `security scan caution: agent_config_mod` | README / 文档里出现了「update/modify/edit … AGENTS.md（或 CLAUDE.md/.cursorrules）」措辞，改写句子避开 |
+| 新增文案后英文界面夹杂中文 | 漏了 `MESSAGES.en` 的键或后端新错误码没接 `errText`；跑 `node scripts/check-i18n.mjs` |

@@ -162,7 +162,8 @@ hermes-llm-usage/
 ## Development
 
 ```bash
-hermes plugins validate .                                  # same gate catalog CI runs
+hermes plugins validate . --install-deps                   # same gate catalog CI runs (must be warning-free)
+node scripts/check-i18n.mjs                                # en/zh key sets match + no hard-coded UI strings outside MESSAGES
 python3 -m py_compile dashboard/plugin_api.py
 cp desktop/plugin.js /tmp/chk.mjs && node --check /tmp/chk.mjs
 ```
