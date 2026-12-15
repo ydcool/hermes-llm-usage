@@ -19,8 +19,23 @@ Providers:
   ``/api/biz/tokenAccounts/list/my`` (resource packages; token balance).
 * ``mimo``     — ``XIAOMI_API_KEY`` for the official MiMo OpenAPI
   ``api.xiaomimimo.com/v1/platform/{balance,usage/daily}``.  Has money cost.
+* ``nous``     — Hermes 平台（Nous Portal）：复用 Hermes 自己的 OAuth 登录与
+  ``hermes_cli.nous_account.get_nous_portal_account_info`` 额度快照（USD credits）
+  余额；插件不读取也不保存 Nous 令牌。无分日用量。
+* ``openrouter`` — ``OPENROUTER_API_KEY``（``/api/v1/key``：今日花费与密钥限额，
+  ``/api/v1/credits``：账户余额，``/api/v1/activity``：分日/分模型明细，后两者需要
+  可选的管理密钥 ``OPENROUTER_MANAGEMENT_KEY``）。USD。
+* ``moonshot`` — ``MOONSHOT_API_KEY`` → ``api.moonshot.cn`` / ``api.moonshot.ai``
+  ``/v1/users/me/balance``（CNY / USD 余额）；无公开分日用量。
+* ``siliconflow`` — ``SILICONFLOW_API_KEY`` → ``api.siliconflow.cn`` /
+  ``api.siliconflow.com`` ``/v1/user/info``（余额）；无公开分日用量。
+* ``openai``   — ``OPENAI_ADMIN_KEY`` → ``/v1/organization/costs``（按日 USD 花费，
+  无余额、无 tokens）。
+* ``anthropic`` — ``ANTHROPIC_ADMIN_KEY`` → ``/v1/organizations/cost_report``
+  （按日 USD 花费，amount 为美分；无余额、无 tokens）。
 
-Every API key is resolved through ``agent.secret_scope.get_secret`` (falling back
+每类凭据：``web`` 走 ``POST /token`` + 缓存文件；``api_key`` / ``admin`` 走 Hermes
+secret scope（``optional_env``）；``oauth`` 复用 Hermes 的 Nous 登录。Every API key is resolved through ``agent.secret_scope.get_secret`` (falling back
 to ``os.environ``).  Web tokens are validated and saved by ``POST /token``; the
 desktop half reads them out of the in-app preview browser after the user logs in
 there.
@@ -36,7 +51,7 @@ import time
 import urllib.error
 import urllib.parse
 import urllib.request
-from datetime import date, datetime, timedelta
+from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
 
@@ -70,6 +85,7 @@ PROVIDER_META: list[dict[str, Any]] = [
         "auth": "web",
         "login_url": "https://platform.deepseek.com/usage",
         "supports_cost": True,
+        "env": "DEEPSEEK_API_KEY",
     },
     {
         "id": "longcat",
@@ -78,6 +94,7 @@ PROVIDER_META: list[dict[str, Any]] = [
         "auth": "web",
         "login_url": "https://longcat.chat/platform/usage",
         "supports_cost": False,
+        "env": None,
     },
     {
         "id": "bigmodel",
@@ -86,6 +103,7 @@ PROVIDER_META: list[dict[str, Any]] = [
         "auth": "web",
         "login_url": "https://open.bigmodel.cn/finance-center/finance/overview",
         "supports_cost": False,
+        "env": None,
     },
     {
         "id": "mimo",
@@ -94,6 +112,61 @@ PROVIDER_META: list[dict[str, Any]] = [
         "auth": "api_key",
         "login_url": None,
         "supports_cost": True,
+        "env": "XIAOMI_API_KEY",
+    },
+    {
+        "id": "nous",
+        "label": "Nous Portal",
+        "short": "Nous",
+        "auth": "oauth",
+        "login_url": "https://portal.nousresearch.com/billing",
+        "supports_cost": True,
+        "env": None,
+    },
+    {
+        "id": "openrouter",
+        "label": "OpenRouter",
+        "short": "OR",
+        "auth": "api_key",
+        "login_url": None,
+        "supports_cost": True,
+        "env": "OPENROUTER_API_KEY",
+    },
+    {
+        "id": "moonshot",
+        "label": "Moonshot / Kimi",
+        "short": "Kimi",
+        "auth": "api_key",
+        "login_url": None,
+        "supports_cost": False,
+        "env": "MOONSHOT_API_KEY",
+    },
+    {
+        "id": "siliconflow",
+        "label": "SiliconFlow",
+        "short": "SF",
+        "auth": "api_key",
+        "login_url": None,
+        "supports_cost": False,
+        "env": "SILICONFLOW_API_KEY",
+    },
+    {
+        "id": "openai",
+        "label": "OpenAI",
+        "short": "OAI",
+        "auth": "admin",
+        "login_url": None,
+        "supports_cost": True,
+        "env": "OPENAI_ADMIN_KEY",
+    },
+    {
+        "id": "anthropic",
+        "label": "Anthropic",
+        "short": "Anth",
+        "auth": "admin",
+        "login_url": None,
+        "supports_cost": True,
+        "env": "ANTHROPIC_ADMIN_KEY",
     },
 ]
 
@@ -105,9 +178,15 @@ _TOKEN_SPECS: dict[str, dict[str, str]] = {
     "bigmodel": {"env": "Z_WEB_TOKEN", "file_env": "Z_WEB_TOKEN_FILE", "default": "z-web-token"},
 }
 
-_PROVIDER_API_KEYS = {
+# api_key / admin 类服务商的凭据环境变量；列表表示按顺序尝试多个候选名。
+_PROVIDER_API_KEYS: dict[str, Any] = {
     "deepseek": "DEEPSEEK_API_KEY",
     "mimo": "XIAOMI_API_KEY",
+    "openrouter": ("OPENROUTER_API_KEY", "OPENROUTER_MANAGEMENT_KEY"),
+    "moonshot": "MOONSHOT_API_KEY",
+    "siliconflow": "SILICONFLOW_API_KEY",
+    "openai": "OPENAI_ADMIN_KEY",
+    "anthropic": "ANTHROPIC_ADMIN_KEY",
 }
 
 
@@ -139,8 +218,16 @@ def _secret(name: str) -> str:
 
 
 def _api_key_for(provider: str) -> str:
-    env_name = _PROVIDER_API_KEYS.get(provider)
-    return _secret(env_name) if env_name else ""
+    env_names = _PROVIDER_API_KEYS.get(provider)
+    if not env_names:
+        return ""
+    if isinstance(env_names, str):
+        env_names = (env_names,)
+    for name in env_names:
+        value = _secret(name)
+        if value:
+            return value
+    return ""
 
 
 def _token_file(provider: str) -> Path:
@@ -684,6 +771,405 @@ def _balance_mimo(key: str, fresh: bool) -> dict[str, Any]:
     return {"available": bool(payload.get("is_available")), "infos": infos, "tokens": None}
 
 
+# =================================================================== Nous Portal
+# Hermes 平台（Nous Portal）：复用 Hermes 自己的 OAuth 登录（公开插件 API
+# hermes_cli.auth.get_provider_auth_state / resolve_nous_access_token /
+# nous_portal_base_url），向 Portal 的 /api/oauth/account 查额度快照。
+# 插件不存储任何 Nous 令牌。
+
+
+def _nous_auth_state() -> dict[str, Any]:
+    try:
+        from hermes_cli.auth import get_provider_auth_state
+
+        state = get_provider_auth_state("nous")
+        return state if isinstance(state, dict) else {}
+    except Exception:  # noqa: BLE001 - 旧版 Hermes / 独立测试
+        return {}
+
+
+def _nous_configured() -> bool:
+    """Hermes 自带的 Nous Portal 是否已登录（只看本地 auth 状态，不发网络请求）。"""
+    state = _nous_auth_state()
+    if not state:
+        return False
+    if str(state.get("account_tier") or "").strip().lower() == "anonymous":
+        return False
+    return bool(state.get("access_token") or state.get("refresh_token"))
+
+
+def _nous_fetch_account(fresh: bool) -> dict[str, Any]:
+    cache_key = "nous:account"
+    if not fresh:
+        cached = _cache_get(cache_key)
+        if cached is not None:
+            return cached
+    try:
+        from hermes_cli.auth import nous_portal_base_url, resolve_nous_access_token
+    except Exception as exc:  # noqa: BLE001
+        raise ProviderError("当前 Hermes 版本不支持 Nous Portal 查询") from exc
+    if not _nous_configured():
+        raise AuthError("未登录 Nous Portal（hermes login）")
+    try:
+        access_token = resolve_nous_access_token()
+        base = nous_portal_base_url(_nous_auth_state()) or "https://portal.nousresearch.com"
+    except Exception as exc:  # noqa: BLE001
+        msg = str(exc) or "未登录 Nous Portal"
+        low = msg.lower()
+        if "not logged" in low or "auth_missing" in low or "no access token" in low:
+            raise AuthError("未登录 Nous Portal（hermes login）") from exc
+        raise ProviderError(f"Nous Portal 登录状态不可用: {msg}") from exc
+    status, payload = _http_json(
+        f"{str(base).rstrip('/')}/api/oauth/account",
+        {"Authorization": f"Bearer {access_token}", "Accept": "application/json", "User-Agent": _USER_AGENT},
+    )
+    if status in (401, 403):
+        raise AuthError(f"HTTP {status}")
+    if status != 200 or not isinstance(payload, dict):
+        raise ProviderError(f"Nous Portal 账户接口 HTTP {status}")
+    if isinstance(payload.get("error"), str):
+        raise ProviderError(f"Nous Portal 错误: {payload['error']}")
+    if str(payload.get("account_tier") or "").strip().lower() == "anonymous":
+        raise AuthError("未登录 Nous Portal 账号")
+    _cache_put(cache_key, payload)
+    return payload
+
+
+def _balance_nous(token: str, fresh: bool) -> dict[str, Any]:
+    account = _nous_fetch_account(fresh)
+    raw_access = account.get("paid_service_access")
+    access: dict[str, Any] = raw_access if isinstance(raw_access, dict) else {}
+    raw_sub = account.get("subscription")
+    sub: dict[str, Any] = raw_sub if isinstance(raw_sub, dict) else {}
+    paid_access = access.get("allowed") if access.get("allowed") is not None else access.get("paid_access")
+    total = access.get("total_usable_credits")
+    sub_rem = access.get("subscription_credits_remaining")
+    pur_rem = access.get("purchased_credits_remaining")
+    if total is None and sub.get("credits_remaining") is not None:
+        total = _to_float(sub.get("credits_remaining")) + _to_float(sub.get("rollover_credits"))
+    if total is None and sub_rem is not None:
+        total = _to_float(sub_rem) + _to_float(pur_rem)
+    infos: list[dict[str, Any]] = []
+    if total is not None:
+        infos.append(
+            {
+                "currency": "USD",
+                "total": round(_to_float(total), 6),
+                "topped_up": round(_to_float(pur_rem), 6),
+                "granted": round(_to_float(sub_rem), 6),
+            }
+        )
+    return {
+        "available": paid_access if isinstance(paid_access, bool) else None,
+        "infos": infos,
+        "tokens": None,
+    }
+
+
+# ==================================================================== OpenRouter
+
+_OPENROUTER_BASE = "https://openrouter.ai/api/v1"
+
+
+def _openrouter_get(path: str, params: dict[str, Any] | None, key: str, fresh: bool) -> dict[str, Any]:
+    query = urllib.parse.urlencode(params) if params else ""
+    url = f"{_OPENROUTER_BASE}{path}" + (f"?{query}" if query else "")
+    cache_key = f"openrouter:{path}:{query}:{_sha(key)}"
+    if not fresh:
+        cached = _cache_get(cache_key)
+        if cached is not None:
+            return cached
+    status, payload = _http_json(
+        url,
+        {"Authorization": f"Bearer {key}", "Accept": "application/json", "User-Agent": _USER_AGENT},
+    )
+    if status in (401, 403):
+        raise AuthError(f"HTTP {status}")
+    if status != 200 or not isinstance(payload, dict):
+        raise ProviderError(f"OpenRouter 接口 HTTP {status}")
+    _cache_put(cache_key, payload)
+    return payload
+
+
+def _or_management_key(api_key: str) -> str:
+    return _secret("OPENROUTER_MANAGEMENT_KEY") or api_key
+
+
+def _usage_openrouter(key: str, window: list[date], fresh: bool):
+    allowed = {d.isoformat() for d in window}
+    try:
+        payload = _openrouter_get("/activity", None, _or_management_key(key), fresh)
+        rows = payload.get("data")
+        if not isinstance(rows, list):
+            raise ProviderError("OpenRouter activity 返回了无法识别的结构")
+        daymap: dict[str, dict[str, dict[str, Any]]] = {}
+        models: set[str] = set()
+        for row in rows:
+            if not isinstance(row, dict):
+                continue
+            date_str = str(row.get("date") or "")[:10]
+            if date_str not in allowed:
+                continue
+            model = str(row.get("model") or "")
+            if model:
+                models.add(model)
+            cell = daymap.setdefault(date_str, {}).setdefault(
+                model, {"cost": 0.0, "tokens": 0, "requests": 0}
+            )
+            cell["cost"] += _to_float(row.get("usage"))
+            cell["tokens"] += _to_int(row.get("prompt_tokens")) + _to_int(row.get("completion_tokens"))
+            cell["requests"] += _to_int(row.get("requests"))
+        return daymap, models, "USD"
+    except Exception:  # noqa: BLE001 - 普通 key 无权读 activity，退回 /key 的今日花费
+        pass
+    data = _openrouter_get("/key", None, key, fresh).get("data")
+    if not isinstance(data, dict):
+        raise ProviderError("OpenRouter /key 返回了无法识别的结构")
+    today = datetime.now().date().isoformat()
+    today_cost = data.get("usage_daily")
+    daymap = {
+        today: {
+            "": {
+                "cost": _to_float(today_cost) if today_cost is not None else 0.0,
+                "tokens": 0,
+                "requests": None,
+            }
+        }
+    }
+    return daymap, set(), "USD"
+
+
+def _balance_openrouter(key: str, fresh: bool) -> dict[str, Any]:
+    infos: list[dict[str, Any]] = []
+    available: bool | None = None
+    try:
+        credits = _openrouter_get("/credits", None, _or_management_key(key), fresh).get("data")
+        if isinstance(credits, dict) and credits.get("total_credits") is not None:
+            total_credits = _to_float(credits.get("total_credits"))
+            total_usage = _to_float(credits.get("total_usage"))
+            remaining = total_credits - total_usage
+            infos.append(
+                {
+                    "currency": "USD",
+                    "total": round(remaining, 6),
+                    "topped_up": round(total_credits, 6),
+                    "granted": 0.0,
+                }
+            )
+            available = remaining > 0
+    except Exception:  # noqa: BLE001 - /credits 需要账户级/管理密钥；普通 key 退回 /key 限额
+        pass
+    if not infos:
+        data = _openrouter_get("/key", None, key, fresh).get("data")
+        if isinstance(data, dict) and data.get("limit_remaining") is not None:
+            remaining = _to_float(data.get("limit_remaining"))
+            infos.append(
+                {
+                    "currency": "USD",
+                    "total": round(remaining, 6),
+                    "topped_up": round(_to_float(data.get("limit")), 6),
+                    "granted": 0.0,
+                }
+            )
+            available = remaining > 0
+    return {"available": available, "infos": infos, "tokens": None}
+
+
+# ================================================================ Moonshot / Kimi
+
+# .cn 与 .ai 的 key 互不通用；余额单位分别是 CNY / USD。先试 .cn，401 时试 .ai。
+_MOONSHOT_HOSTS = (("https://api.moonshot.cn", "CNY"), ("https://api.moonshot.ai", "USD"))
+
+
+def _balance_moonshot(key: str, fresh: bool) -> dict[str, Any]:
+    cache_key = f"moonshot:balance:{_sha(key)}"
+    if not fresh:
+        cached = _cache_get(cache_key)
+        if cached is not None:
+            return cached
+    last_status = 0
+    for base, currency in _MOONSHOT_HOSTS:
+        status, payload = _http_json(
+            f"{base}/v1/users/me/balance",
+            {"Authorization": f"Bearer {key}", "Accept": "application/json", "User-Agent": _USER_AGENT},
+        )
+        last_status = status
+        if status in (401, 403):
+            continue
+        if status != 200 or not isinstance(payload, dict):
+            raise ProviderError(f"Moonshot 余额接口 HTTP {status}")
+        if payload.get("status") is False or payload.get("code") not in (0, "0", None):
+            raise ProviderError(f"Moonshot 平台错误: {payload.get('code')}")
+        data = payload.get("data")
+        if not isinstance(data, dict):
+            raise ProviderError("Moonshot 余额接口返回空数据")
+        available = _to_float(data.get("available_balance"))
+        result = {
+            "available": available > 0,
+            "infos": [
+                {
+                    "currency": currency,
+                    "total": available,
+                    "topped_up": _to_float(data.get("cash_balance")),
+                    "granted": _to_float(data.get("voucher_balance")),
+                }
+            ],
+            "tokens": None,
+        }
+        _cache_put(cache_key, result)
+        return result
+    raise AuthError(f"HTTP {last_status or 401}")
+
+
+# ================================================================== SiliconFlow
+
+# .cn / .com 各自独立的账号与币种；先试 .cn，401 时试 .com。
+_SILICONFLOW_HOSTS = (("https://api.siliconflow.cn", "CNY"), ("https://api.siliconflow.com", "USD"))
+
+
+def _balance_siliconflow(key: str, fresh: bool) -> dict[str, Any]:
+    cache_key = f"siliconflow:balance:{_sha(key)}"
+    if not fresh:
+        cached = _cache_get(cache_key)
+        if cached is not None:
+            return cached
+    last_status = 0
+    for base, currency in _SILICONFLOW_HOSTS:
+        status, payload = _http_json(
+            f"{base}/v1/user/info",
+            {"Authorization": f"Bearer {key}", "Accept": "application/json", "User-Agent": _USER_AGENT},
+        )
+        last_status = status
+        if status in (401, 403):
+            continue
+        if status != 200 or not isinstance(payload, dict):
+            raise ProviderError(f"SiliconFlow 接口 HTTP {status}")
+        if payload.get("code") != 20000 or payload.get("status") is False:
+            raise ProviderError(f"SiliconFlow 平台错误: {payload.get('message') or payload.get('code')}")
+        data = payload.get("data")
+        if not isinstance(data, dict):
+            raise ProviderError("SiliconFlow 返回空数据")
+        total = _to_float(data.get("totalBalance"))
+        result = {
+            "available": total > 0,
+            "infos": [
+                {
+                    "currency": currency,
+                    "total": total,
+                    "topped_up": _to_float(data.get("chargeBalance")),
+                    "granted": _to_float(data.get("balance")),
+                }
+            ],
+            "tokens": None,
+        }
+        _cache_put(cache_key, result)
+        return result
+    raise AuthError(f"HTTP {last_status or 401}")
+
+
+# ======================================================= OpenAI (Admin/Usage API)
+# 需要 Admin Key（sk-admin-...）；只提供按日花费，不提供预付余额与 tokens。
+
+_OPENAI_BASE = "https://api.openai.com"
+
+
+def _usage_openai(key: str, window: list[date], fresh: bool):
+    start = int(datetime.combine(window[0], datetime.min.time(), tzinfo=timezone.utc).timestamp())
+    end = int(datetime.combine(window[-1] + timedelta(days=1), datetime.min.time(), tzinfo=timezone.utc).timestamp())
+    params = {"start_time": start, "end_time": end, "bucket_width": "1d", "limit": 31}
+    query = urllib.parse.urlencode(params)
+    cache_key = f"openai:costs:{query}:{_sha(key)}"
+    if not fresh:
+        cached = _cache_get(cache_key)
+        if cached is not None:
+            return cached
+    status, payload = _http_json(
+        f"{_OPENAI_BASE}/v1/organization/costs?{query}",
+        {"Authorization": f"Bearer {key}", "Accept": "application/json", "User-Agent": _USER_AGENT},
+    )
+    if status in (401, 403):
+        raise AuthError(f"HTTP {status}")
+    if status != 200 or not isinstance(payload, dict):
+        raise ProviderError(f"OpenAI costs 接口 HTTP {status}")
+    daymap: dict[str, dict[str, dict[str, Any]]] = {}
+    currency = "USD"
+    for bucket in payload.get("data") or []:
+        if not isinstance(bucket, dict):
+            continue
+        start_time = bucket.get("start_time")
+        if not isinstance(start_time, (int, float)):
+            continue
+        date_str = datetime.fromtimestamp(start_time, tz=timezone.utc).date().isoformat()
+        total = 0.0
+        for row in bucket.get("results") or []:
+            if not isinstance(row, dict):
+                continue
+            amount = row.get("amount")
+            if isinstance(amount, dict):
+                total += _to_float(amount.get("value"))
+                if amount.get("currency"):
+                    currency = str(amount.get("currency")).upper()
+        cell = daymap.setdefault(date_str, {}).setdefault("", {"cost": 0.0, "tokens": 0, "requests": None})
+        cell["cost"] += total
+    result = (daymap, set(), currency)
+    _cache_put(cache_key, result)
+    return result
+
+
+# ==================================================== Anthropic (Admin/Cost API)
+# 需要 Admin Key（sk-ant-admin-...）；cost_report 的 amount 是辅币单位（美分）字符串。
+
+_ANTHROPIC_BASE = "https://api.anthropic.com"
+
+
+def _usage_anthropic(key: str, window: list[date], fresh: bool):
+    params = {
+        "starting_at": f"{window[0].isoformat()}T00:00:00Z",
+        "ending_at": f"{(window[-1] + timedelta(days=1)).isoformat()}T00:00:00Z",
+        "bucket_width": "1d",
+        "limit": 31,
+    }
+    query = urllib.parse.urlencode(params)
+    cache_key = f"anthropic:cost:{query}:{_sha(key)}"
+    if not fresh:
+        cached = _cache_get(cache_key)
+        if cached is not None:
+            return cached
+    status, payload = _http_json(
+        f"{_ANTHROPIC_BASE}/v1/organizations/cost_report?{query}",
+        {
+            "x-api-key": key,
+            "anthropic-version": "2023-06-01",
+            "Accept": "application/json",
+            "User-Agent": _USER_AGENT,
+        },
+    )
+    if status in (401, 403):
+        raise AuthError(f"HTTP {status}")
+    if status != 200 or not isinstance(payload, dict):
+        raise ProviderError(f"Anthropic cost_report 接口 HTTP {status}")
+    daymap: dict[str, dict[str, dict[str, Any]]] = {}
+    currency = "USD"
+    for bucket in payload.get("data") or []:
+        if not isinstance(bucket, dict):
+            continue
+        date_str = str(bucket.get("starting_at") or "")[:10]
+        if not date_str:
+            continue
+        total = 0.0
+        for row in bucket.get("results") or []:
+            if not isinstance(row, dict):
+                continue
+            total += _to_float(row.get("amount")) / 100.0
+            if row.get("currency"):
+                currency = str(row.get("currency")).upper()
+        cell = daymap.setdefault(date_str, {}).setdefault("", {"cost": 0.0, "tokens": 0, "requests": None})
+        cell["cost"] += total
+    result = (daymap, set(), currency)
+    _cache_put(cache_key, result)
+    return result
+
+
 # -- dispatch ------------------------------------------------------------------
 
 
@@ -696,6 +1182,14 @@ def _usage(provider: str, token: str, window: list[date], fresh: bool):
         return _usage_bigmodel(token, window, fresh)
     if provider == "mimo":
         return _usage_mimo(token, window, fresh)
+    if provider == "openrouter":
+        return _usage_openrouter(token, window, fresh)
+    if provider == "openai":
+        return _usage_openai(token, window, fresh)
+    if provider == "anthropic":
+        return _usage_anthropic(token, window, fresh)
+    if provider in ("nous", "moonshot", "siliconflow"):
+        return None  # 这些服务商只提供余额，没有公开的分日用量接口
     raise ProviderError(f"未知服务商: {provider}")
 
 
@@ -708,6 +1202,16 @@ def _balance(provider: str, token: str, fresh: bool) -> dict[str, Any]:
         return _balance_bigmodel(token, fresh)
     if provider == "mimo":
         return _balance_mimo(token, fresh)
+    if provider == "nous":
+        return _balance_nous(token, fresh)
+    if provider == "openrouter":
+        return _balance_openrouter(token, fresh)
+    if provider == "moonshot":
+        return _balance_moonshot(token, fresh)
+    if provider == "siliconflow":
+        return _balance_siliconflow(token, fresh)
+    if provider in ("openai", "anthropic"):
+        return {"available": None, "infos": [], "tokens": None}
     raise ProviderError(f"未知服务商: {provider}")
 
 
@@ -732,15 +1236,17 @@ def _validate_web_token(provider: str, token: str, fresh: bool) -> None:
         raise ProviderError(f"{provider} 不使用 Web Token")
 
 
+def _configured(meta: dict[str, Any]) -> bool:
+    auth = meta.get("auth")
+    if auth in ("api_key", "admin"):
+        return bool(_api_key_for(meta["id"]))
+    if auth == "oauth":
+        return _nous_configured()
+    return bool(_load_token(meta["id"]))
+
+
 def _providers_status() -> list[dict[str, Any]]:
-    out = []
-    for meta in PROVIDER_META:
-        if meta["auth"] == "api_key":
-            configured = bool(_api_key_for(meta["id"]))
-        else:
-            configured = bool(_load_token(meta["id"]))
-        out.append({**meta, "configured": configured})
-    return out
+    return [{**meta, "configured": _configured(meta)} for meta in PROVIDER_META]
 
 
 # -- routes --------------------------------------------------------------------
@@ -781,35 +1287,40 @@ def summary(
         "updated_at": now.isoformat(timespec="seconds"),
     }
 
-    token = _api_key_for(provider) if meta["auth"] == "api_key" else _load_token(provider)
+    auth = meta["auth"]
+    if auth in ("api_key", "admin"):
+        token = _api_key_for(provider)
+    elif auth == "oauth":
+        token = "oauth" if _nous_configured() else ""
+    else:
+        token = _load_token(provider)
     out["token"]["present"] = bool(token)
 
     if not token:
         out["token"]["valid"] = False
-        if meta["auth"] == "api_key":
-            out["errors"]["usage"] = "no_api_key"
-            out["errors"]["balance"] = "no_api_key"
+        missing = "no_api_key" if auth in ("api_key", "admin") else ("no_login" if auth == "oauth" else "no_token")
+        out["errors"]["usage"] = missing
+        if provider != "deepseek":
+            out["errors"]["balance"] = missing
             return out
         # DeepSeek's balance uses its API key, so it can still work without the web token.
-        if provider == "deepseek":
-            try:
-                out["balance"] = _balance(provider, token, force)
-            except Exception as exc:  # noqa: BLE001 - surfaced to the UI
-                out["errors"]["balance"] = str(exc)
-        else:
-            out["errors"]["balance"] = "no_token"
-        out["errors"]["usage"] = "no_token"
+        try:
+            out["balance"] = _balance(provider, token, force)
+        except Exception as exc:  # noqa: BLE001 - surfaced to the UI
+            out["errors"]["balance"] = str(exc)
         return out
 
+    balance_auth_failed = False
     try:
         out["balance"] = _balance(provider, token, force)
     except AuthError as exc:
+        balance_auth_failed = True
         out["errors"]["balance"] = f"token_invalid: {exc}" if str(exc) else "token_invalid"
     except Exception as exc:  # noqa: BLE001
         out["errors"]["balance"] = str(exc)
 
     try:
-        daymap, models, currency = _usage(provider, token, window, force)
+        usage_result = _usage(provider, token, window, force)
     except AuthError as exc:
         out["token"]["valid"] = False
         out["errors"]["usage"] = f"token_invalid: {exc}" if str(exc) else "token_invalid"
@@ -818,6 +1329,15 @@ def summary(
         out["errors"]["usage"] = str(exc)
         return out
 
+    if usage_result is None:
+        # 只有余额的服务商（Nous / Moonshot / SiliconFlow）：没有分日用量
+        out["token"]["valid"] = not balance_auth_failed
+        bal = out.get("balance")
+        if isinstance(bal, dict) and isinstance(bal.get("infos"), list) and bal["infos"]:
+            out["currency"] = bal["infos"][0].get("currency")
+        return out
+
+    daymap, models, currency = usage_result
     out["token"]["valid"] = True
     out["currency"] = currency
 
@@ -895,9 +1415,13 @@ def token_status(provider: str = Query(default="deepseek"), fresh: int = Query(d
     if provider not in _PROVIDER_IDS:
         provider = "deepseek"
     meta = _meta(provider)
-    if meta["auth"] == "api_key":
+    auth = meta["auth"]
+    if auth in ("api_key", "admin"):
         token = _api_key_for(provider)
-        return {"present": bool(token), "valid": bool(token), "auth": "api_key"}
+        return {"present": bool(token), "valid": bool(token), "auth": auth}
+    if auth == "oauth":
+        ok = _nous_configured()
+        return {"present": ok, "valid": ok, "auth": "oauth"}
     token = _load_token(provider)
     if not token:
         return {"present": False, "valid": False, "auth": "web"}
@@ -917,7 +1441,8 @@ def save_token(body: dict[str, Any] = Body(...)) -> dict[str, Any]:
         return {"ok": False, "error": f"未知服务商: {provider}"}
     meta = _meta(provider)
     if meta["auth"] != "web":
-        return {"ok": False, "error": f"{meta['label']} 使用 API Key，无需 Web Token"}
+        kind = {"api_key": "API Key", "admin": "Admin Key", "oauth": "OAuth 登录"}.get(meta["auth"], str(meta["auth"]))
+        return {"ok": False, "error": f"{meta['label']} 使用 {kind}，无需 Web Token"}
 
     token = str(body.get("token") or "").strip()
     if len(token) < 16 or "\n" in token:

@@ -2,6 +2,25 @@
 
 本项目遵循语义化版本（`plugin.yaml` / `dashboard/manifest.json` / 本文三处同步）。
 
+## 2.1.0 — 2026-12-15
+
+- 服务商扩展到 10 家，新增：
+  - **Nous Portal（Hermes 平台）**：复用 Hermes 自身 Nous 登录（公开插件 API 取令牌 →
+    `/api/oauth/account` 额度快照），USD credits 余额，不保存令牌
+  - **OpenRouter**：`/api/v1/key`（今日花费/限额）、`/api/v1/credits`（账户余额）、
+    `/api/v1/activity`（分日/分模型明细，管理密钥）；普通 key 退回今日花费
+  - **Moonshot / Kimi**：`/v1/users/me/balance`（`.cn` CNY / `.ai` USD 自动择一）
+  - **SiliconFlow**：`/v1/user/info`（`.cn` CNY / `.com` USD 自动择一）
+  - **OpenAI**：Admin Key → `/v1/organization/costs` 按日 USD 花费
+  - **Anthropic**：Admin Key → `/v1/organizations/cost_report` 按日 USD 花费（美分换算）
+- 凭据类型扩展为 `web` / `api_key` / `admin` / `oauth`；`PROVIDER_META` 增加 `env` 字段下发
+  前端；`_PROVIDER_API_KEYS` 支持候选密钥名元组
+- 详情页 / 状态栏适配「只有余额」与「只有花费」两类服务商：`_usage → None` 保留固定 schema；
+  `usageParts` 零 token 省略、`DailyBars` 无 token 时按花费绘图、金额按 `data.currency` 格式化
+- 新增 `optional_env`：`OPENROUTER_API_KEY`、`OPENROUTER_MANAGEMENT_KEY`、`MOONSHOT_API_KEY`、
+  `SILICONFLOW_API_KEY`、`OPENAI_ADMIN_KEY`、`ANTHROPIC_ADMIN_KEY`
+- README / AGENTS 同步服务商矩阵、域名披露、公开 API 约束与排查项
+
 ## 2.0.0 — 2026-12-15
 
 - 重命名插件 / 仓库为 `llm-usage` / `hermes-llm-usage`（旧 `hermes-ds-usage` 链接 301 重定向）

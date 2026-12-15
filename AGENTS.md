@@ -28,10 +28,20 @@ hermes-llm-usage/
 
 ### 后端（dashboard/plugin_api.py）要点
 
-- `PROVIDER_META` 是唯一服务商注册表（`id/label/short/auth/login_url/supports_cost`），
+- `PROVIDER_META` 是唯一服务商注册表（`id/label/short/auth/login_url/supports_cost/env`），
   `checks` 与前端都从它来。**不要**在别处新增硬编码的服务商列表。
+  `auth` 四种：`web`（页面 Token 缓存文件）、`api_key`（Hermes secret）、`admin`（管理员
+  Key，同样走 secret）、`oauth`（复用 Hermes 自身登录，如 Nous Portal）。
 - `_TOKEN_SPECS`：web 类 token 的缓存文件名 + `*_TOKEN` / `*_TOKEN_FILE` 环境变量覆盖。
-- `_PROVIDER_API_KEYS`：api_key 类服务商 → secret 名（经 `_secret()` / Hermes secret scope）。
+- `_PROVIDER_API_KEYS`：api_key/admin 类服务商 → secret 名（字符串或候选名元组，经
+  `_secret()` / Hermes secret scope 解析）。`_PROVIDER_META[i]["env"]` 同步下发给前端做提示。
+- 只返回余额、无公开分日用量的服务商：`_usage()` 返回 `None`（summary 会跳过 today/last7
+  并保持固定 schema），金额/币种从 `balance.infos` 取。
+- **仅使用公开插件 API**（`hermes_cli/data/plugin_api.json`）：例如 Nous 余额走
+  `hermes_cli.auth:get_provider_auth_state / resolve_nous_access_token /
+  nous_portal_base_url` 拿到 Hermes 登录态后访问 Portal `/api/oauth/account`；不要 import
+  `hermes_cli.nous_account` 这类未列出的内部模块（`hermes plugins validate` 的 catalog
+  rule 9 会点名告警）。
 - 路由契约（前端依赖，改字段要同步改 `desktop/plugin.js` 与 README「API 契约」）：
   - `GET /summary?provider=&model=&fresh=1` → 固定 schema（`ok/provider/label/models/providers/
     balance/today/last7/currency/token/errors/updated_at`，不省略空字段）。
@@ -62,14 +72,19 @@ hermes-llm-usage/
 
 ## 新增服务商 checklist
 
-1. `dashboard/plugin_api.py`：在 `PROVIDER_META` 加一项；写 `_usage_<id>()` / `_balance_<id>()`，
-   在 `_usage()` / `_balance()` / `_validate_web_token()` 分派；web 类加到 `_TOKEN_SPECS`，
-   api_key 类加到 `_PROVIDER_API_KEYS`。
-2. `plugin.yaml`：api_key 类服务商在 `optional_env` 声明（`secret: true`）。
-3. `desktop/plugin.js`：web 类在 `TOKEN_SCRIPTS` 加读取脚本；登录 URL 走 `PROVIDER_META.login_url`
-   （后端下发，前端不重复写死）；确认 chip 金额/token 单位格式（`fmtMoney` / `fmtTokens`）。
-4. `README.md`：服务商矩阵、访问域名表、数据口径与限制。
-5. 按「校验」一节跑全量检查；在 Hermes Desktop 里实际切到该服务商验证 chip / 详情页 / 设置页。
+1. `dashboard/plugin_api.py`：在 `PROVIDER_META` 加一项（选定 `auth`：web / api_key / admin /
+   oauth，填 `env`）；写 `_usage_<id>()` / `_balance_<id>()`，在 `_usage()` / `_balance()` /
+   `_validate_web_token()` 分派；web 类加到 `_TOKEN_SPECS`，api_key/admin 类加到
+   `_PROVIDER_API_KEYS`（支持候选名元组）；只有余额的返回 `_usage → None`。
+2. `plugin.yaml`：api_key/admin 类服务商在 `optional_env` 声明（`secret: true`）；版本号同步。
+3. `desktop/plugin.js`：`FALLBACK_PROVIDERS` 同步新增一项（含 `env`）；web 类在 `TOKEN_SCRIPTS`
+   加读取脚本；登录 URL 走 `PROVIDER_META.login_url`（后端下发，前端不重复写死）；非 web 类的
+   凭据提示由 `meta.env` / `meta.auth` 驱动，不要写死某个环境变量名；确认金额币种走
+   `data.currency`（`usageParts(row, currency)`）。
+4. `README.md`：服务商矩阵、访问域名表、数据口径与限制、故障排查。
+5. 按「校验」一节跑全量检查；用 mock monkeypatch `_http_json` 验证解析逻辑（见
+   `scratch/test_llm_usage.py` 的写法），再在 Hermes Desktop 里实际切到该服务商验证
+   chip / 详情页 / 设置页（后端改完需重启 `hermes-dashboard` 才会加载新代码）。
 
 ## 校验（每次提交前必跑）
 
@@ -122,3 +137,7 @@ cp desktop/plugin.js /tmp/chk.mjs && node --check /tmp/chk.mjs
 | MiMo 用显示 0 | 官方 OpenAPI 仅统计近期调用；无调用即 0，余额来自 `platform/balance` |
 | chip 不出现 | `plugin.yaml` 版本/字段不合法被拒；跑 `hermes plugins validate .` |
 | 改了 plugin.js 不生效 | 热加载未触发；重建插件目录或 `⌘K → Reload desktop plugins` |
+| 改了 plugin_api.py 后端不生效 | dashboard/gateway 进程缓存旧模块；`systemctl restart hermes-dashboard` |
+| Nous Portal 显示未登录 | Hermes 自身未登录 Nous（`hermes login` / `/login`）；插件只复用登录态 |
+| OpenRouter 只有今日花费 | 普通 key 无 `/activity`、`/credits` 权限；配置 `OPENROUTER_MANAGEMENT_KEY` |
+| validate 报 private core imports | 改用 `hermes_cli/data/plugin_api.json` 里的公开入口，别 import 未列出的内部模块 |

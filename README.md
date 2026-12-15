@@ -15,6 +15,12 @@ Hermes Desktop 插件（id: `llm-usage`）：在状态栏显示多家 **LLM 服�
 | **LongCat** | `passport_token_key` Cookie（`~/.cache/longcat-passport-token`） | 账号级 tokens（近 7 日，**无分模型**） | token 资源包剩余 / 总额 / 到期 | — |
 | **BigModel（智谱）** | 控制台 `bigmodel_token`（`~/.cache/z-web-token`） | 按模型 tokens + 调用次数 | 资源包剩余 tokens（无现金余额接口） | 用量接口 `/api/monitor/usage/*` 仅 Coding Plan 账号可用 |
 | **MiMo（小米）** | `XIAOMI_API_KEY` | 按模型：金额 + tokens + 请求数（官方 OpenAPI） | `api.xiaomimimo.com/v1/platform/balance` | 官方仅保留近期调用记录，无调用即显示 0 |
+| **Nous Portal（Hermes 平台）** | 复用 Hermes 自己的 Nous OAuth 登录（`hermes login`），插件不保存令牌 | 无分日用量（Portal 账户接口只有额度快照） | `/api/oauth/account` 的 `paid_service_access`（USD：总可用 / 订阅 / 充值） | 需 Hermes 已登录 Nous Portal 账号（匿名/免费层不可用） |
+| **OpenRouter** | `OPENROUTER_API_KEY`；可选 `OPENROUTER_MANAGEMENT_KEY` | 管理密钥：`/api/v1/activity` 分日分模型（USD 花费 + tokens + 请求数）；普通 key：`/api/v1/key` 的今日花费 | 管理密钥 `/api/v1/credits`（剩余 = 充值 - 已用）；普通 key 退回 `/api/v1/key` 的 `limit_remaining` | 普通 key 只能拿到今日花费，没有分日/模型明细 |
+| **Moonshot / Kimi** | `MOONSHOT_API_KEY` | — | `/v1/users/me/balance`（`.cn`=CNY / `.ai`=USD；现金 + 代金券） | 无公开分日用量接口 |
+| **SiliconFlow** | `SILICONFLOW_API_KEY` | — | `/v1/user/info`（`.cn`=CNY / `.com`=USD；充值 + 赠送） | 无公开分日用量接口 |
+| **OpenAI** | `OPENAI_ADMIN_KEY`（Admin Key，`sk-admin-…`） | `/v1/organization/costs` 按日 USD 花费（无 tokens） | —（无预付余额接口） | 需组织 Admin Key |
+| **Anthropic** | `ANTHROPIC_ADMIN_KEY`（`sk-ant-admin-…`） | `/v1/organizations/cost_report` 按日 USD 花费（`amount` 为美分） | —（无预付余额接口） | 需组织 Admin Key |
 
 ## 功能
 
@@ -57,8 +63,16 @@ desktop 半保存后几秒内热加载；如果没有出现，`⌘K` → **Reloa
 
 - **DEEPSEEK_API_KEY** — DeepSeek 余额；未配置时只影响余额一栏。
 - **XIAOMI_API_KEY** — MiMo 的用量与余额（未配置则 MiMo 两项都不可用）。
+- **OPENROUTER_API_KEY** — OpenRouter 今日花费与密钥限额。
+- **OPENROUTER_MANAGEMENT_KEY**（可选）— OpenRouter 账户余额（`/credits`）与分日/分模型明细（`/activity`）。
+- **MOONSHOT_API_KEY** — Moonshot / Kimi 余额（`.cn` 与 `.ai` 的 key 互不通用，自动择一）。
+- **SILICONFLOW_API_KEY** — SiliconFlow 余额（`.cn` / `.com` 自动择一）。
+- **OPENAI_ADMIN_KEY** — OpenAI 组织按日花费（Admin Key）。
+- **ANTHROPIC_ADMIN_KEY** — Anthropic 组织按日花费（Admin Key）。
 
-两者在 `plugin.yaml` 的 `optional_env` 中声明（`secret: true`）。
+以上均在 `plugin.yaml` 的 `optional_env` 中声明（`secret: true`）。Nous Portal（Hermes 平台）
+不使用 API Key：直接复用 Hermes 自身的 Nous 登录（`hermes login` / `/login`），插件不读取、
+不保存其令牌。
 
 ### Web Token（DeepSeek / LongCat / BigModel）
 
@@ -88,7 +102,7 @@ desktop 半保存后几秒内热加载；如果没有出现，`⌘K` → **Reloa
 {
   "ok": true,
   "provider": "deepseek",            // 未知 provider 回退 deepseek
-  "label": "DeepSeek", "short": "DS", "auth": "web",   // auth: "web" | "api_key"
+  "label": "DeepSeek", "short": "DS", "auth": "web",   // auth: "web" | "api_key" | "admin" | "oauth"
   "login_url": "https://platform.deepseek.com/usage",
   "supports_cost": true,
   "model": "deepseek-flash", "models": ["deepseek-flash", "..."],  // 按 tokens 降序
@@ -153,6 +167,9 @@ cp desktop/plugin.js /tmp/chk.mjs && node --check /tmp/chk.mjs
 | LongCat 读不到 Token | Cookie 可能是 HttpOnly；用「手动粘贴 Token」 |
 | BigModel 用量为空 | `/api/monitor/usage/*` 仅 Coding Plan 账号可用；余额只取资源包 |
 | MiMo 显示 0 | 官方 OpenAPI 只统计近期调用，无调用即 0；余额看 `platform/balance` |
+| Nous Portal 显示未登录 | 先在 Hermes 里登录 Nous Portal（`hermes login` / `/login`）；插件复用该登录态 |
+| OpenRouter 只有今日花费 | 普通 API Key 无权读 `/activity` 与 `/credits`；配置 `OPENROUTER_MANAGEMENT_KEY` 后才有分日/分模型明细与账户余额 |
+| 改 backend 后接口没变化 | dashboard/gateway 进程缓存了旧插件代码；重启 `hermes-dashboard` / gateway |
 | 改了 plugin.js 不生效 | 重建插件目录或 `⌘K → Reload desktop plugins` |
 
 ## 行为披露（隐私 / 网络）
@@ -166,6 +183,12 @@ cp desktop/plugin.js /tmp/chk.mjs && node --check /tmp/chk.mjs
   | `longcat.chat` | LongCat 用量与资源包（Cookie） |
   | `open.bigmodel.cn` | BigModel 用量与资源包（Web Token） |
   | `api.xiaomimimo.com` | MiMo 用量与余额（API Key） |
+  | `portal.nousresearch.com` | Nous Portal 账户额度（复用 Hermes 自身登录态） |
+  | `openrouter.ai` | OpenRouter 余额 / 限额 / 活动（API Key / 管理密钥） |
+  | `api.moonshot.cn` / `api.moonshot.ai` | Moonshot / Kimi 余额（API Key） |
+  | `api.siliconflow.cn` / `api.siliconflow.com` | SiliconFlow 余额（API Key） |
+  | `api.openai.com` | OpenAI 组织按日花费（Admin Key） |
+  | `api.anthropic.com` | Anthropic 组织按日花费（Admin Key） |
 
   只访问当前选中的服务商对应的接口；不发送任何遥测；不执行 shell 命令。
 - 凭据：API Key 经 Hermes secret scope 读取；Web Token 由用户在 Hermes 内置预览浏览器登录后，

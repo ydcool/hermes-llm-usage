@@ -1,11 +1,11 @@
 name: llm-usage
 label: LLM Usage
-version: 2.0.0
-description: 多模型服务商用量（当日/近7日）与余额，显示在 Hermes Desktop 状态栏（DeepSeek / LongCat / BigModel / MiMo）。
+version: 2.1.0
+description: 多模型服务商用量（当日/近7日）与余额，显示在 Hermes Desktop 状态栏（DeepSeek / LongCat / BigModel / MiMo / Nous Portal / OpenRouter / Moonshot Kimi / SiliconFlow / OpenAI / Anthropic）。
 author: Alice
 manifest_version: 2
 license: MIT
-tags: [desktop, usage, balance, deepseek, longcat, bigmodel, mimo]
+tags: [desktop, usage, balance, deepseek, longcat, bigmodel, mimo, nous, openrouter, moonshot, siliconflow, openai, anthropic]
 requires_hermes: ">=1.0.4"
 capabilities: []
 provides_tools: []
@@ -16,4 +16,22 @@ optional_env:
     secret: true
   - name: XIAOMI_API_KEY
     description: "小米 MiMo 开放平台 API Key（查询用量与余额）"
+    secret: true
+  - name: OPENROUTER_API_KEY
+    description: "OpenRouter API Key（今日花费与密钥限额）"
+    secret: true
+  - name: OPENROUTER_MANAGEMENT_KEY
+    description: "OpenRouter 管理密钥（可选：账户余额与分日/分模型明细）"
+    secret: true
+  - name: MOONSHOT_API_KEY
+    description: "Moonshot / Kimi 开放平台 API Key（查询账户余额）"
+    secret: true
+  - name: SILICONFLOW_API_KEY
+    description: "SiliconFlow API Key（查询账户余额）"
+    secret: true
+  - name: OPENAI_ADMIN_KEY
+    description: "OpenAI Admin Key（sk-admin-…，查询组织按日花费）"
+    secret: true
+  - name: ANTHROPIC_ADMIN_KEY
+    description: "Anthropic Admin Key（sk-ant-admin-…，查询组织按日花费）"
     secret: true

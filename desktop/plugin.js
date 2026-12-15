@@ -55,10 +55,16 @@ const DEFAULT_CONFIG = { provider: 'deepseek', model: '', refreshSeconds: 60 }
 
 // Fallback provider list if the backend has not answered yet.
 const FALLBACK_PROVIDERS = [
-  { id: 'deepseek', label: 'DeepSeek', short: 'DS', auth: 'web', login_url: 'https://platform.deepseek.com/usage', supports_cost: true },
-  { id: 'longcat', label: 'LongCat', short: 'LC', auth: 'web', login_url: 'https://longcat.chat/platform/usage', supports_cost: false },
-  { id: 'bigmodel', label: 'BigModel', short: 'GLM', auth: 'web', login_url: 'https://open.bigmodel.cn/finance-center/finance/overview', supports_cost: false },
-  { id: 'mimo', label: 'MiMo', short: 'MiMo', auth: 'api_key', login_url: null, supports_cost: true }
+  { id: 'deepseek', label: 'DeepSeek', short: 'DS', auth: 'web', login_url: 'https://platform.deepseek.com/usage', supports_cost: true, env: 'DEEPSEEK_API_KEY' },
+  { id: 'longcat', label: 'LongCat', short: 'LC', auth: 'web', login_url: 'https://longcat.chat/platform/usage', supports_cost: false, env: null },
+  { id: 'bigmodel', label: 'BigModel', short: 'GLM', auth: 'web', login_url: 'https://open.bigmodel.cn/finance-center/finance/overview', supports_cost: false, env: null },
+  { id: 'mimo', label: 'MiMo', short: 'MiMo', auth: 'api_key', login_url: null, supports_cost: true, env: 'XIAOMI_API_KEY' },
+  { id: 'nous', label: 'Nous Portal', short: 'Nous', auth: 'oauth', login_url: 'https://portal.nousresearch.com/billing', supports_cost: true, env: null },
+  { id: 'openrouter', label: 'OpenRouter', short: 'OR', auth: 'api_key', login_url: null, supports_cost: true, env: 'OPENROUTER_API_KEY' },
+  { id: 'moonshot', label: 'Moonshot / Kimi', short: 'Kimi', auth: 'api_key', login_url: null, supports_cost: false, env: 'MOONSHOT_API_KEY' },
+  { id: 'siliconflow', label: 'SiliconFlow', short: 'SF', auth: 'api_key', login_url: null, supports_cost: false, env: 'SILICONFLOW_API_KEY' },
+  { id: 'openai', label: 'OpenAI', short: 'OAI', auth: 'admin', login_url: null, supports_cost: true, env: 'OPENAI_ADMIN_KEY' },
+  { id: 'anthropic', label: 'Anthropic', short: 'Anth', auth: 'admin', login_url: null, supports_cost: true, env: 'ANTHROPIC_ADMIN_KEY' }
 ]
 
 // How to pull the login token out of the provider's console page (preview browser).
@@ -250,13 +256,15 @@ function balanceView(balance) {
 }
 
 /** One-line usage row: money (when the provider reports cost) + tokens + requests. */
-function usageParts(row) {
+function usageParts(row, currency) {
   if (!row) return { main: '—', sub: '' }
   const parts = []
-  if (row.cost !== null && row.cost !== undefined) parts.push(fmtMoney(row.cost))
-  parts.push(`${fmtTokens(row.tokens)} tok`)
+  if (row.cost !== null && row.cost !== undefined) parts.push(fmtMoney(row.cost, currency))
+  const tok = Number(row.tokens) || 0
+  if (tok > 0) parts.push(`${fmtTokens(tok)} tok`)
   const sub = []
   if (row.requests !== null && row.requests !== undefined) sub.push(`${fmtCount(row.requests)} req`)
+  if (parts.length === 0) return { main: '—', sub: sub.join(' · ') }
   return { main: parts.join(' · '), sub: sub.join(' · ') }
 }
 
@@ -467,8 +475,9 @@ function UsageChip({ ctx }) {
   const isWeb = (data?.auth || activeMeta.auth) === 'web'
 
   const bv = balanceView(balance)
-  const todayView = usageParts(today)
-  const last7View = usageParts(last7)
+  const cur = data?.currency || currencyOf(balance)
+  const todayView = usageParts(today, cur)
+  const last7View = usageParts(last7, cur)
 
   const tooltip = failed
     ? 'LLM Usage: 数据不可用'
@@ -668,10 +677,16 @@ function UsageChip({ ctx }) {
       }, 'read-token')
     )
   } else {
+    const credLabel =
+      activeMeta.auth === 'oauth'
+        ? 'Hermes 登录（Nous Portal）'
+        : activeMeta.auth === 'admin'
+          ? `Admin Key（${activeMeta.env || '—'}）`
+          : `API Key（${activeMeta.env || '—'}）`
     menu.push(
       jsx(DropdownMenuItem, {
         onSelect: e => e.preventDefault(),
-        children: jsx('span', { style: MUTED, children: `${activeMeta.label} 使用 API Key（XIAOMI_API_KEY）` })
+        children: jsx('span', { style: MUTED, children: `${activeMeta.label} 使用 ${credLabel}` })
       }, 'api-key')
     )
   }
@@ -760,14 +775,19 @@ function IntervalButtons({ ctx, cfg }) {
   })
 }
 
-function DailyBars({ last7 }) {
+function DailyBars({ last7, currency }) {
   const days = Array.isArray(last7?.days) ? last7.days : []
   if (days.length === 0) return jsx('div', { style: MUTED, children: '暂无数据' })
-  const maxTokens = Math.max(1, ...days.map(d => Number(d.tokens) || 0))
+  // Cost-only providers (OpenAI / Anthropic / OpenRouter) have tokens=0; chart by cost.
+  const metric = d => {
+    const tok = Number(d.tokens) || 0
+    return tok > 0 ? tok : Number(d.cost) || 0
+  }
+  const maxValue = Math.max(1, ...days.map(metric))
   return jsx('div', {
     style: { display: 'flex', flexDirection: 'column', gap: '4px' },
     children: days.map(d => {
-      const pct = Math.max(2, Math.round(((Number(d.tokens) || 0) / maxTokens) * 100))
+      const pct = Math.max(2, Math.round((metric(d) / maxValue) * 100))
       return jsxs(
         'div',
         {
@@ -784,7 +804,7 @@ function DailyBars({ last7 }) {
               },
               'bar'
             ),
-            jsx('span', { style: { ...SECONDARY, textAlign: 'right', fontVariantNumeric: 'tabular-nums' }, children: usageParts(d).main }, 'v')
+            jsx('span', { style: { ...SECONDARY, textAlign: 'right', fontVariantNumeric: 'tabular-nums' }, children: usageParts(d, currency).main }, 'v')
           ]
         },
         d.date
@@ -825,12 +845,30 @@ function TokenPanel({ ctx, qc, data, cfg }) {
   }
 
   if (!isWeb) {
+    const isOauth = meta.auth === 'oauth'
+    const isAdmin = meta.auth === 'admin'
+    const envName = meta.env || ''
+    const present = !!(token && token.present)
+    const kindLabel = isOauth ? '账号' : isAdmin ? 'Admin Key' : 'API Key'
+    const statusText = isOauth
+      ? present
+        ? '已登录（Hermes OAuth）'
+        : '未登录'
+      : present
+        ? '已配置（Hermes secret scope）'
+        : '未配置'
+    const extra = meta.id === 'openrouter' ? ' 另可配置 OPENROUTER_MANAGEMENT_KEY 获取账户余额与分日/分模型明细。' : ''
+    const hint = isOauth
+      ? '使用 Hermes 自带的 Nous Portal 登录（hermes login / /login）；凭据由 Hermes 管理，插件不读取也不保存。'
+      : present
+        ? `该服务商使用 ${envName || kindLabel} 查询用量/余额，无需登录。${extra}`
+        : `在 Hermes 的 .env 中配置 ${envName}${meta.id === 'openrouter' ? '（或 OPENROUTER_MANAGEMENT_KEY）' : ''} 后重启 gateway。`
     return jsxs('div', { style: { ...CARD_STYLE, display: 'flex', flexDirection: 'column', gap: '8px' }, children: [
       jsxs('div', { style: { display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }, children: [
-        jsx('span', { style: TERTIARY, children: `${meta.label} API Key` }, 'k'),
-        jsx('span', { style: token && token.present ? SECONDARY : { color: 'var(--ui-accent)' }, children: token && token.present ? '已配置（Hermes secret scope）' : '未配置' }, 'status')
+        jsx('span', { style: TERTIARY, children: `${meta.label} ${kindLabel}` }, 'k'),
+        jsx('span', { style: present ? SECONDARY : { color: 'var(--ui-accent)' }, children: statusText }, 'status')
       ] }, 'row'),
-      jsx('div', { style: { ...TERTIARY, fontSize: '11px', lineHeight: 1.6 }, children: token && token.present ? '该服务商使用 API Key（XIAOMI_API_KEY）查询用量与余额，无需登录。' : '在 Hermes 的 .env 中配置 XIAOMI_API_KEY 后重启 gateway。' }, 'hint')
+      jsx('div', { style: { ...TERTIARY, fontSize: '11px', lineHeight: 1.6 }, children: hint }, 'hint')
     ] })
   }
 
@@ -905,9 +943,9 @@ function LlmPage({ ctx }) {
   const last7 = data?.last7 || null
   const balance = data?.balance || null
   const bv = balanceView(balance)
-  const todayView = usageParts(today)
-  const last7View = usageParts(last7)
-  const cur = currencyOf(balance)
+  const cur = data?.currency || currencyOf(balance)
+  const todayView = usageParts(today, cur)
+  const last7View = usageParts(last7, cur)
 
   // The titlebar band (where the window controls and tab strip live) is published
   // on <html> as --titlebar-band-height; --titlebar-height is zeroed inside this
@@ -971,7 +1009,7 @@ function LlmPage({ ctx }) {
 
       jsxs('div', { style: CARD_STYLE, children: [
         jsx('div', { style: { ...TERTIARY, fontSize: '11px', marginBottom: '8px' }, children: '近7日每日用量' }, 't'),
-        jsx(DailyBars, { last7 }, 'bars')
+        jsx(DailyBars, { last7, currency: cur }, 'bars')
       ] }, 'daily'),
 
       jsxs('div', { style: { ...CARD_STYLE, display: 'flex', alignItems: 'center', gap: '10px', flexWrap: 'wrap' }, children: [
@@ -1086,7 +1124,7 @@ export default {
       data: {
         id: 'llm-usage.open',
         label: 'LLM Usage: 打开用量详情',
-        keywords: ['llm', 'usage', 'balance', '用量', '余额', 'deepseek', 'longcat', 'bigmodel', 'mimo'],
+        keywords: ['llm', 'usage', 'balance', '用量', '余额', 'deepseek', 'longcat', 'bigmodel', 'mimo', 'nous', 'openrouter', 'moonshot', 'kimi', 'siliconflow', 'openai', 'anthropic', 'claude'],
         run: () => host.navigate(ROUTE)
       }
     })
