@@ -2,6 +2,6 @@
   "name": "llm-usage",
   "label": "LLM Usage",
   "description": "Multi-provider LLM usage and balance for the Hermes Desktop status bar.",
-  "version": "2.2.0",
+  "version": "2.3.0",
   "api": "plugin_api.py"
 }

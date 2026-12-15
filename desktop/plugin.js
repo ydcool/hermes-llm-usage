@@ -99,7 +99,8 @@ const MESSAGES = {
       tooltip: (label, model, today, last7, balance) =>
         `${label}${model ? ` · ${model}` : ''} · Today ${today} · 7d ${last7} · Balance ${balance}`,
       today: v => `Today ${v}`,
-      balance: v => `Left ${v}`
+      balance: v => `Left ${v}`,
+      toggleLabel: 'Model usage'
     },
     menu: {
       today: 'Today',
@@ -226,7 +227,8 @@ const MESSAGES = {
       tooltip: (label, model, today, last7, balance) =>
         `${label}${model ? ` · ${model}` : ''} · 今日 ${today} · 近7日 ${last7} · 余额 ${balance}`,
       today: v => `今日 ${v}`,
-      balance: v => `余 ${v}`
+      balance: v => `余 ${v}`,
+      toggleLabel: '模型用量'
     },
     menu: {
       today: '今日',
@@ -1418,7 +1420,17 @@ export default {
       id: 'chip',
       area: STATUSBAR_AREAS.right,
       order: 160,
-      render: () => jsx(UsageChip, { ctx })
+      // Registered as a declarative StatusbarItem (data) rather than a bare
+      // render contribution: panes.tsx's render branch only forwards
+      // {id, render} and would drop `toggleLabel`. With toggleLabel set, the
+      // app's status-bar right-click menu lists this chip with a show/hide
+      // checkbox (preference stored by the app in $statusbarHiddenIds). The
+      // item id must match the scoped contribution id (pluginId:contributionId).
+      data: {
+        id: `${ID}:chip`,
+        render: () => jsx(UsageChip, { ctx }),
+        toggleLabel: tr('chip.toggleLabel')
+      }
     })
 
     ctx.register({

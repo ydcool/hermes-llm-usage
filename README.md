@@ -13,6 +13,10 @@ interval. Web tokens are updated by signing in inside Hermes' own preview browse
 
 ![detail page](docs/screenshot.png)
 
+Right-click the status bar to toggle the chip ("Model usage"):
+
+![status bar menu](docs/screenshot-menu.png)
+
 ## Supported providers
 
 | Provider | Credential | Usage | Balance | Limits |
@@ -32,7 +36,7 @@ interval. Web tokens are updated by signing in inside Hermes' own preview browse
 
 | Surface | What you get |
 |---|---|
-| Status-bar chip | `<provider> [model] Today <usage> Left <balance>`; hover for the full summary (today / 7 days / balance) |
+| Status-bar chip | `<provider> [model] Today <usage> Left <balance>`; hover for the full summary (today / 7 days / balance); **right-click the status bar to show/hide it** (checkbox "Model usage" in the app's status-bar menu) |
 | Chip menu | Today / Last 7 days / Balance rows, **one-click provider switch**, model switch (`✓` current), refresh interval cycle (30/60/120/300 s), refresh now, open current provider login page, read page token, open details page |
 | Details page `/llm-usage` | provider buttons, model buttons, balance / today / 7-day cards, 7-day daily bar chart, refresh interval, token status + login / read / manual paste |
 | Settings page | Settings → Plugins → LLM Usage: default provider, displayed model, refresh rate (default 60 s) |

@@ -2,6 +2,13 @@
 
 本项目遵循语义化版本（`plugin.yaml` / `dashboard/manifest.json` / 本文三处同步）。
 
+## 2.3.0 — 2026-12-15
+
+- 状态栏 chip 以声明式 `StatusbarItem`（`data: {id, render, toggleLabel}`）注册，右击状态栏的
+  显示/隐藏菜单里出现「模型用量 / Model usage」复选框；隐藏偏好由 app 自身持久化
+  （`$statusbarHiddenIds`），隐藏时 chip 卸载、不再轮询
+- i18n 新增 `chip.toggleLabel`（en/zh）
+
 ## 2.2.0 — 2026-12-15
 
 - 桌面端补全 i18n：`ctx.i18n.register` 注册 en + zh 两套语言包（各 98 个键），组件用
