@@ -1,20 +1,25 @@
 /**
- * DS Usage — Hermes Desktop status-bar tool.
+ * LLM Usage — Hermes Desktop status-bar tool (multi-provider).
  *
- * Shows DeepSeek 用量（当日 / 近7日）与余额 for the selected model:
+ * Shows 用量（当日 / 近7日）与余额 for a selected provider + model:
  *   - statusbar chip (STATUSBAR_AREAS.right) with a click menu
- *   - detail page at /ds-usage (route + sidebar nav + palette command)
- *   - Settings → Plugins → DS Usage (model + refresh interval)
+ *   - detail page at /llm-usage (route + sidebar nav + palette command)
+ *   - Settings → Plugins → LLM Usage (provider / model / refresh interval)
  *
- * Data comes from this plugin's own Python backend (ctx.rest → /api/plugins/ds-usage/):
- *   GET  /summary?model=&fresh=1
- *   POST /token  { token }
+ * Providers (all served by this plugin's own Python backend via ctx.rest →
+ * /api/plugins/llm-usage/):
+ *   GET  /summary?provider=<id>&model=<id>&fresh=1
+ *   GET  /token?provider=<id>&fresh=1
+ *   POST /token  { provider, token }
  *
- * Token update without external CDP: "打开 DeepSeek 登录页" opens the platform
+ *   deepseek (web token)  longcat (web token)  bigmodel (web token)  mimo (API key)
+ *
+ * Token update without external CDP: "打开登录页" opens the provider's console
  * page in the app's own preview browser (persist:hermes-preview partition).
- * After login the plugin reads `localStorage.userToken` through the sanctioned
+ * After login the plugin reads the token through the sanctioned
  * `ctx.preview.executeJavaScript` door (declared capability + per-origin consent)
- * and posts it to the backend, which verifies and saves it to ~/.cache/ds-web-token.
+ * and posts it to the backend, which verifies and saves it to the provider's
+ * cache file. Manual paste is offered as a fallback.
  *
  * Plain ESM, loaded uncompiled — UI is jsx() calls, not JSX syntax.
  * Only @hermes/plugin-sdk, react, react/jsx-runtime resolve.
@@ -42,11 +47,29 @@ import {
 import { jsx, jsxs } from 'react/jsx-runtime'
 import { useCallback, useState, useSyncExternalStore } from 'react'
 
-const ID = 'ds-usage'
+const ID = 'llm-usage'
+const ROUTE = '/llm-usage'
 const STORAGE_KEY = 'config'
-const LOGIN_URL = 'https://platform.deepseek.com/usage'
 const REFRESH_OPTIONS = [30, 60, 120, 300]
-const DEFAULT_CONFIG = { model: '', refreshSeconds: 60 }
+const DEFAULT_CONFIG = { provider: 'deepseek', model: '', refreshSeconds: 60 }
+
+// Fallback provider list if the backend has not answered yet.
+const FALLBACK_PROVIDERS = [
+  { id: 'deepseek', label: 'DeepSeek', short: 'DS', auth: 'web', login_url: 'https://platform.deepseek.com/usage', supports_cost: true },
+  { id: 'longcat', label: 'LongCat', short: 'LC', auth: 'web', login_url: 'https://longcat.chat/platform/usage', supports_cost: false },
+  { id: 'bigmodel', label: 'BigModel', short: 'GLM', auth: 'web', login_url: 'https://open.bigmodel.cn/finance-center/finance/overview', supports_cost: false },
+  { id: 'mimo', label: 'MiMo', short: 'MiMo', auth: 'api_key', login_url: null, supports_cost: true }
+]
+
+// How to pull the login token out of the provider's console page (preview browser).
+const TOKEN_SCRIPTS = {
+  deepseek:
+    "(() => { try { const raw = localStorage.getItem('userToken'); if (!raw) return ''; const parsed = JSON.parse(raw); if (typeof parsed === 'string') return parsed; return (parsed && parsed.value) || ''; } catch (e) { return ''; } })()",
+  bigmodel:
+    "(() => { try { const m = document.cookie.match(/(?:^|;\\s*)bigmodel_token=([^;]+)/); return m ? decodeURIComponent(m[1]) : ''; } catch (e) { return ''; } })()",
+  longcat:
+    "(() => { try { const m = document.cookie.match(/(?:^|;\\s*)passport_token_key=([^;]+)/); if (m) return decodeURIComponent(m[1]); const keys = Object.keys(localStorage); for (const k of keys) { if (/passport|token/i.test(k)) { const v = localStorage.getItem(k) || ''; if (v.length >= 16 && v.length < 4096) { try { const j = JSON.parse(v); if (j && typeof j === 'object') { for (const vv of Object.values(j)) { if (typeof vv === 'string' && vv.length >= 16) return vv; } } else if (typeof j === 'string') return j; } catch (e) { return v; } } } } return ''; } catch (e) { return ''; } })()"
+}
 
 // Shared chrome styling for interactive statusbar items (matches core).
 const CHIP_CLASS =
@@ -126,10 +149,22 @@ function normalizeSeconds(value) {
   return Math.max(10, Math.min(3600, Math.round(n)))
 }
 
+function normalizeConfig(saved) {
+  if (!saved || typeof saved !== 'object') return { ...DEFAULT_CONFIG }
+  return {
+    provider: typeof saved.provider === 'string' && saved.provider ? saved.provider : DEFAULT_CONFIG.provider,
+    model: typeof saved.model === 'string' ? saved.model : '',
+    refreshSeconds: normalizeSeconds(saved.refreshSeconds)
+  }
+}
+
 function updateConfig(ctx, patch) {
   const current = configStore.get()
+  const providerChanged = patch.provider !== undefined && String(patch.provider || '') !== current.provider
   const next = {
-    model: patch.model !== undefined ? String(patch.model || '') : current.model,
+    provider: patch.provider !== undefined ? String(patch.provider || DEFAULT_CONFIG.provider) : current.provider,
+    // A model belongs to one provider: switching provider resets the model.
+    model: providerChanged ? '' : patch.model !== undefined ? String(patch.model || '') : current.model,
     refreshSeconds:
       patch.refreshSeconds !== undefined ? normalizeSeconds(patch.refreshSeconds) : current.refreshSeconds
   }
@@ -143,10 +178,12 @@ function updateConfig(ctx, patch) {
 
 // -- format helpers ------------------------------------------------------------
 
-function fmtMoney(value) {
+function fmtMoney(value, currency) {
   const n = Number(value)
-  if (!Number.isFinite(n)) return '—'
-  return `¥${n.toFixed(2)}`
+  if (value === null || value === undefined || !Number.isFinite(n)) return '—'
+  const cur = String(currency || 'CNY')
+  const symbol = cur === 'USD' ? '$' : cur === 'EUR' ? '€' : cur === 'CNY' ? '¥' : `${cur} `
+  return `${symbol}${n.toFixed(2)}`
 }
 
 function fmtTokens(value) {
@@ -166,7 +203,7 @@ function fmtCount(value) {
 
 function modelShort(name) {
   const s = String(name || '').trim()
-  if (!s) return 'auto'
+  if (!s) return ''
   return s.replace(/^deepseek[-_]/i, '')
 }
 
@@ -178,25 +215,70 @@ function fmtUpdated(iso) {
   return `${pad(d.getHours())}:${pad(d.getMinutes())}:${pad(d.getSeconds())}`
 }
 
-function primaryBalance(balance) {
-  if (!balance || !Array.isArray(balance.infos) || balance.infos.length === 0) return null
-  return balance.infos[0]
+function currencyOf(balance) {
+  const info = balance && Array.isArray(balance.infos) && balance.infos.length ? balance.infos[0] : null
+  return info ? info.currency || 'CNY' : 'CNY'
 }
 
-function balanceText(balance) {
-  const info = primaryBalance(balance)
-  if (!info) return '—'
-  const symbol = info.currency === 'USD' ? '$' : info.currency === 'EUR' ? '€' : info.currency === 'CNY' ? '¥' : `${info.currency} `
-  return `${symbol}${Number(info.total).toFixed(2)}`
+/** Normalized balance view: money infos first, else token packs. */
+function balanceView(balance) {
+  if (!balance) return { main: '—', detail: '' }
+  const info = Array.isArray(balance.infos) && balance.infos.length ? balance.infos[0] : null
+  if (info) {
+    const cur = info.currency || 'CNY'
+    return {
+      main: fmtMoney(info.total, cur),
+      detail: `充值 ${fmtMoney(info.topped_up, cur)} · 赠送 ${fmtMoney(info.granted, cur)}`,
+      short: fmtMoney(info.total, cur)
+    }
+  }
+  const t = balance.tokens
+  if (t && (t.remaining !== null || t.total !== null)) {
+    const parts = []
+    if (t.total) parts.push(`总额 ${fmtTokens(t.total)}`)
+    else if (t.source) parts.push(String(t.source))
+    if (t.expire) parts.push(`到期 ${String(t.expire).slice(0, 16)}`)
+    if (t.daily_avg) parts.push(`日均 ${fmtTokens(t.daily_avg)}`)
+    if (t.exhausted_days !== null && t.exhausted_days !== undefined) parts.push(`约 ${t.exhausted_days} 天`)
+    return {
+      main: `剩 ${fmtTokens(t.remaining)} tok`,
+      detail: parts.join(' · '),
+      short: `余 ${fmtTokens(t.remaining)} tok`
+    }
+  }
+  return { main: '—', detail: '', short: '—' }
 }
 
-// -- data hook ------------------------------------------------------------------
+/** One-line usage row: money (when the provider reports cost) + tokens + requests. */
+function usageParts(row) {
+  if (!row) return { main: '—', sub: '' }
+  const parts = []
+  if (row.cost !== null && row.cost !== undefined) parts.push(fmtMoney(row.cost))
+  parts.push(`${fmtTokens(row.tokens)} tok`)
+  const sub = []
+  if (row.requests !== null && row.requests !== undefined) sub.push(`${fmtCount(row.requests)} req`)
+  return { main: parts.join(' · '), sub: sub.join(' · ') }
+}
 
-function useSummary(ctx, model, refreshSeconds) {
+function providersOf(data) {
+  return data && Array.isArray(data.providers) && data.providers.length ? data.providers : FALLBACK_PROVIDERS
+}
+
+function providerMeta(data, providerId) {
+  const list = providersOf(data)
+  return list.find(p => p.id === providerId) || list[0] || FALLBACK_PROVIDERS[0]
+}
+
+// -- data hook -----------------------------------------------------------------
+
+function useSummary(ctx, provider, model, refreshSeconds) {
   const query = useQuery({
-    queryKey: [ID, 'summary', model || ''],
-    queryFn: () =>
-      ctx.rest(`/summary${model ? `?model=${encodeURIComponent(model)}` : ''}`),
+    queryKey: [ID, 'summary', provider, model || ''],
+    queryFn: () => {
+      const params = new URLSearchParams({ provider })
+      if (model) params.set('model', model)
+      return ctx.rest(`/summary?${params.toString()}`)
+    },
     refetchInterval: Math.max(10, normalizeSeconds(refreshSeconds)) * 1000,
     retry: false
   })
@@ -204,46 +286,48 @@ function useSummary(ctx, model, refreshSeconds) {
   return { query, data: failed ? null : query.data, failed }
 }
 
-function useRefreshSummary(ctx, qc, model) {
+function useRefreshSummary(ctx, qc, provider, model) {
   return useCallback(async () => {
     try {
-      const data = await ctx.rest(
-        `/summary?fresh=1${model ? `&model=${encodeURIComponent(model)}` : ''}`
-      )
-      qc.setQueryData([ID, 'summary', model || ''], data)
+      const params = new URLSearchParams({ provider, fresh: '1' })
+      if (model) params.set('model', model)
+      const data = await ctx.rest(`/summary?${params.toString()}`)
+      qc.setQueryData([ID, 'summary', provider, model || ''], data)
       return data
     } catch (err) {
-      host.notifyError(err, 'DS Usage 刷新失败')
+      host.notifyError(err, 'LLM Usage 刷新失败')
       return null
     }
-  }, [ctx, qc, model])
+  }, [ctx, qc, provider, model])
 }
 
 // -- token helpers ----------------------------------------------------------------
 
-const TOKEN_EXPR =
-  "(() => { try { const raw = localStorage.getItem('userToken'); if (!raw) return ''; const parsed = JSON.parse(raw); if (typeof parsed === 'string') return parsed; return (parsed && parsed.value) || ''; } catch (e) { return ''; } })()"
-
-function openDeepSeekLogin() {
+function openProviderLogin(providerId, loginUrl) {
+  if (!loginUrl) return false
   try {
-    openPreview({ kind: 'url', label: 'DeepSeek 登录', source: LOGIN_URL, url: LOGIN_URL })
+    openPreview({ kind: 'url', label: `${providerId} 登录`, source: loginUrl, url: loginUrl })
+    return true
   } catch (err) {
-    host.notifyError(err, '无法打开 DeepSeek 登录页')
+    host.notifyError(err, '无法打开登录页')
+    return false
   }
 }
 
-async function readPreviewToken(ctx) {
+async function readPreviewToken(ctx, providerId) {
+  const expr = TOKEN_SCRIPTS[providerId]
+  if (!expr) return { ok: false, reason: 'no_script' }
   if (!ctx.preview || typeof ctx.preview.isAvailable !== 'function' || !ctx.preview.isAvailable()) {
     return { ok: false, reason: 'no_preview' }
   }
-  const raw = await ctx.preview.executeJavaScript(TOKEN_EXPR)
+  const raw = await ctx.preview.executeJavaScript(expr)
   const token = typeof raw === 'string' ? raw.trim() : ''
   if (!token) return { ok: false, reason: 'no_token' }
   return { ok: true, token }
 }
 
-async function postToken(ctx, qc, token) {
-  const res = await ctx.rest('/token', { method: 'POST', body: { token } })
+async function postToken(ctx, qc, provider, token) {
+  const res = await ctx.rest('/token', { method: 'POST', body: { provider, token } })
   if (res && res.ok) {
     try {
       qc?.invalidateQueries({ queryKey: [ID] })
@@ -269,12 +353,13 @@ function stopLoginWatch() {
 }
 
 /**
- * Poll the preview browser for `userToken` after opening the login page.
- * First executeJavaScript call raises the app's per-origin consent dialog;
- * a refusal stops the watch. Saves + notifies once a token shows up.
+ * Poll the preview browser for the provider's login token after opening its
+ * console page. First executeJavaScript call raises the app's per-origin consent
+ * dialog; a refusal stops the watch. Saves + notifies once a token shows up.
  */
-function startLoginWatch(ctx, qc) {
+function startLoginWatch(ctx, qc, providerId) {
   stopLoginWatch()
+  const meta = providerMeta(null, providerId)
   const deadline = Date.now() + 5 * 60 * 1000
   let busy = false
 
@@ -289,12 +374,12 @@ function startLoginWatch(ctx, qc) {
     }
     busy = true
     try {
-      const read = await readPreviewToken(ctx)
+      const read = await readPreviewToken(ctx, providerId)
       if (read.ok) {
-        const saved = await postToken(ctx, qc, read.token)
+        const saved = await postToken(ctx, qc, providerId, read.token)
         if (saved.ok) {
           stopLoginWatch()
-          host.notify({ kind: 'success', message: 'DeepSeek Token 已更新并生效' })
+          host.notify({ kind: 'success', message: `${meta.label} Token 已更新并生效` })
         } else {
           stopLoginWatch()
           host.notify({ kind: 'error', message: `Token 校验失败: ${saved.error}` })
@@ -318,22 +403,23 @@ function startLoginWatch(ctx, qc) {
   void tick()
 }
 
-function manualReadToken(ctx, qc) {
+function manualReadToken(ctx, qc, providerId) {
+  const meta = providerMeta(null, providerId)
   void (async () => {
     try {
-      const read = await readPreviewToken(ctx)
+      const read = await readPreviewToken(ctx, providerId)
       if (!read.ok) {
         host.notify({
           kind: 'warning',
           message:
             read.reason === 'no_preview'
-              ? '先在右侧预览打开 DeepSeek 页面（菜单 → 打开 DeepSeek 登录页）'
+              ? '先在右侧预览打开该服务商的控制台（菜单 → 打开登录页）'
               : '页面里还没找到登录 Token，先完成登录再读取'
         })
         return
       }
-      const saved = await postToken(ctx, qc, read.token)
-      if (saved.ok) host.notify({ kind: 'success', message: 'DeepSeek Token 已保存并验证通过' })
+      const saved = await postToken(ctx, qc, providerId, read.token)
+      if (saved.ok) host.notify({ kind: 'success', message: `${meta.label} Token 已保存并验证通过` })
       else host.notify({ kind: 'error', message: `Token 校验失败: ${saved.error}` })
     } catch (err) {
       host.notifyError(err, '读取页面 Token 失败')
@@ -364,9 +450,11 @@ function cycleInterval(ctx, currentSeconds) {
 function UsageChip({ ctx }) {
   const cfg = useConfig()
   const qc = useQueryClient()
-  const { data, failed } = useSummary(ctx, cfg.model, cfg.refreshSeconds)
-  const refreshFresh = useRefreshSummary(ctx, qc, cfg.model)
+  const { data, failed } = useSummary(ctx, cfg.provider, cfg.model, cfg.refreshSeconds)
+  const refreshFresh = useRefreshSummary(ctx, qc, cfg.provider, cfg.model)
 
+  const providers = providersOf(data)
+  const activeMeta = providerMeta(data, data?.provider || cfg.provider)
   const models = Array.isArray(data?.models) ? data.models : []
   const model = data?.model || cfg.model || ''
   const today = data?.today || null
@@ -375,21 +463,29 @@ function UsageChip({ ctx }) {
   const token = data?.token || null
   const tokenBad = !!(token && token.valid === false)
   const usageErr = data?.errors?.usage || null
+  const loginUrl = data?.login_url || activeMeta.login_url
+  const isWeb = (data?.auth || activeMeta.auth) === 'web'
+
+  const bv = balanceView(balance)
+  const todayView = usageParts(today)
+  const last7View = usageParts(last7)
 
   const tooltip = failed
-    ? 'DS Usage: 数据不可用'
+    ? 'LLM Usage: 数据不可用'
     : data
-      ? `${model || 'auto'} · 今日 ${fmtMoney(today?.cost)} · 近7日 ${fmtMoney(last7?.cost)} · 余额 ${balanceText(balance)}`
-      : 'DS Usage'
+      ? `${activeMeta.label}${model ? ` · ${model}` : ''} · 今日 ${todayView.main} · 近7日 ${last7View.main} · 余额 ${bv.main}`
+      : 'LLM Usage'
 
   const chipChildren = failed
-    ? [jsx('span', { style: MUTED, children: 'DS n/a' }, 'n/a')]
+    ? [jsx('span', { style: MUTED, children: `${activeMeta.short} n/a` }, 'n/a')]
     : [
-        jsx('span', { style: MUTED, children: 'DS' }, 'tag'),
-        jsx('span', { style: { ...SECONDARY, maxWidth: '7rem', overflow: 'hidden', textOverflow: 'ellipsis' }, children: modelShort(model) }, 'model'),
-        jsx('span', { style: TERTIARY, children: `今日 ${fmtMoney(today?.cost)}` }, 'today'),
-        jsx('span', { style: SECONDARY, children: `余 ${balanceText(balance)}` }, 'bal')
-      ]
+        jsx('span', { style: MUTED, children: activeMeta.short }, 'tag'),
+        model
+          ? jsx('span', { style: { ...SECONDARY, maxWidth: '7rem', overflow: 'hidden', textOverflow: 'ellipsis' }, children: modelShort(model) }, 'model')
+          : null,
+        jsx('span', { style: TERTIARY, children: `今日 ${todayView.main}` }, 'today'),
+        jsx('span', { style: SECONDARY, children: `余 ${bv.short || bv.main}` }, 'bal')
+      ].filter(Boolean)
 
   const trigger = jsx(DropdownMenuTrigger, {
     asChild: true,
@@ -411,16 +507,16 @@ function UsageChip({ ctx }) {
         className: 'px-2 pt-1 pb-0.5 text-[0.625rem] font-medium uppercase tracking-wide',
         style: { ...MUTED, ...FOOTER_ROW, gap: '6px' },
         children: [
-          jsx('span', { children: 'DeepSeek 用量' }, 'title'),
-          jsx('span', { style: { textTransform: 'none', letterSpacing: 'normal' }, children: model || '—' }, 'model')
-        ]
+          jsx('span', { children: activeMeta.label }, 'title'),
+          model ? jsx('span', { style: { textTransform: 'none', letterSpacing: 'normal' }, children: model }, 'model') : null
+        ].filter(Boolean)
       },
       'header'
     )
   )
 
   if (failed) {
-    menu.push(jsx(DropdownMenuItem, { onSelect: e => e.preventDefault(), children: jsx('span', { style: MUTED, children: '后端不可用 — 确认 ds-usage 插件已启用' }) }, 'failed'))
+    menu.push(jsx(DropdownMenuItem, { onSelect: e => e.preventDefault(), children: jsx('span', { style: MUTED, children: '后端不可用 — 确认 llm-usage 插件已启用' }) }, 'failed'))
   } else if (!data) {
     menu.push(jsx(DropdownMenuItem, { onSelect: e => e.preventDefault(), children: jsx('span', { style: MUTED, children: '加载中…' }) }, 'loading'))
   } else {
@@ -433,7 +529,7 @@ function UsageChip({ ctx }) {
             className: 'flex w-full items-center justify-between gap-4',
             children: [
               jsx('span', { style: TERTIARY, children: '今日' }, 'k'),
-              jsx('span', { style: SECONDARY, children: `${fmtMoney(today?.cost)} · ${fmtTokens(today?.tokens)} tok · ${fmtCount(today?.requests)} req` }, 'v')
+              jsx('span', { style: SECONDARY, children: todayView.sub ? `${todayView.main} · ${todayView.sub}` : todayView.main }, 'v')
             ]
           })
         },
@@ -449,14 +545,14 @@ function UsageChip({ ctx }) {
             className: 'flex w-full items-center justify-between gap-4',
             children: [
               jsx('span', { style: TERTIARY, children: '近7日' }, 'k'),
-              jsx('span', { style: SECONDARY, children: `${fmtMoney(last7?.cost)} · ${fmtTokens(last7?.tokens)} tok · ${fmtCount(last7?.requests)} req` }, 'v')
+              jsx('span', { style: SECONDARY, children: last7View.sub ? `${last7View.main} · ${last7View.sub}` : last7View.main }, 'v')
             ]
           })
         },
         'last7'
       )
     )
-    const info = primaryBalance(balance)
+    const balErr = data.errors && data.errors.balance
     menu.push(
       jsx(
         DropdownMenuItem,
@@ -468,9 +564,7 @@ function UsageChip({ ctx }) {
               jsx('span', { style: TERTIARY, children: '余额' }, 'k'),
               jsx('span', {
                 style: SECONDARY,
-                children: info
-                  ? `${balanceText(balance)}（充值 ${fmtMoney(info.topped_up)} · 赠送 ${fmtMoney(info.granted)}）`
-                  : (data.errors && data.errors.balance) || '—'
+                children: bv.main !== '—' ? (bv.detail ? `${bv.main}（${bv.detail}）` : bv.main) : (balErr || '—')
               }, 'v')
             ]
           })
@@ -478,12 +572,12 @@ function UsageChip({ ctx }) {
         'balance'
       )
     )
-    if (tokenBad || usageErr) {
+    if (isWeb && (tokenBad || usageErr)) {
       menu.push(
         jsx(
           DropdownMenuItem,
           {
-            onSelect: () => host.navigate('/ds-usage'),
+            onSelect: () => host.navigate(ROUTE),
             children: jsx('span', { style: { color: 'var(--ui-accent)' }, children: 'Token 需要更新 — 打开登录页获取' })
           },
           'token-warn'
@@ -497,7 +591,31 @@ function UsageChip({ ctx }) {
     }
   }
 
-  // Model switcher — one click selects a model for every surface.
+  // Provider switcher — one click switches the whole status-bar tool.
+  menu.push(jsx(DropdownMenuSeparator, {}, 'sep-providers'))
+  for (const p of providers) {
+    const active = p.id === (data?.provider || cfg.provider)
+    menu.push(
+      jsx(
+        DropdownMenuItem,
+        {
+          onSelect: () => updateConfig(ctx, { provider: p.id }),
+          children: jsxs('span', {
+            style: active ? { color: 'var(--ui-accent)' } : SECONDARY,
+            children: [
+              `${active ? '✓ ' : '　'}${p.label}`,
+              p.configured === false
+                ? jsx('span', { style: { ...MUTED, fontSize: '10px' }, children: '  （未配置凭据）' }, 'cfg')
+                : null
+            ].filter(Boolean)
+          })
+        },
+        `provider:${p.id}`
+      )
+    )
+  }
+
+  // Model switcher — only providers that report models.
   const modelChoices = models.length > 0 ? models : cfg.model ? [cfg.model] : []
   if (modelChoices.length > 0) {
     menu.push(jsx(DropdownMenuSeparator, {}, 'sep-models'))
@@ -531,25 +649,35 @@ function UsageChip({ ctx }) {
       children: '立即刷新'
     }, 'refresh')
   )
+  if (isWeb) {
+    menu.push(
+      jsx(DropdownMenuItem, {
+        onSelect: () => {
+          if (openProviderLogin(activeMeta.label, loginUrl)) {
+            startLoginWatch(ctx, qc, data?.provider || cfg.provider)
+            host.notify({ kind: 'info', message: `已打开 ${activeMeta.label} 登录页，登录后自动检测 Token` })
+          }
+        },
+        children: `打开 ${activeMeta.label} 登录页 / 更新 Token`
+      }, 'login')
+    )
+    menu.push(
+      jsx(DropdownMenuItem, {
+        onSelect: () => manualReadToken(ctx, qc, data?.provider || cfg.provider),
+        children: '读取页面 Token（已登录）'
+      }, 'read-token')
+    )
+  } else {
+    menu.push(
+      jsx(DropdownMenuItem, {
+        onSelect: e => e.preventDefault(),
+        children: jsx('span', { style: MUTED, children: `${activeMeta.label} 使用 API Key（XIAOMI_API_KEY）` })
+      }, 'api-key')
+    )
+  }
   menu.push(
     jsx(DropdownMenuItem, {
-      onSelect: () => {
-        openDeepSeekLogin()
-        startLoginWatch(ctx, qc)
-        host.notify({ kind: 'info', message: '已打开 DeepSeek 登录页，登录后自动检测 Token' })
-      },
-      children: '打开 DeepSeek 登录页 / 更新 Token'
-    }, 'login')
-  )
-  menu.push(
-    jsx(DropdownMenuItem, {
-      onSelect: () => manualReadToken(ctx, qc),
-      children: '读取页面 Token（已登录）'
-    }, 'read-token')
-  )
-  menu.push(
-    jsx(DropdownMenuItem, {
-      onSelect: () => host.navigate('/ds-usage'),
+      onSelect: () => host.navigate(ROUTE),
       children: '打开详情页'
     }, 'page')
   )
@@ -561,7 +689,7 @@ function UsageChip({ ctx }) {
         align: 'end',
         side: 'top',
         sideOffset: 8,
-        style: { minWidth: '21rem' },
+        style: { minWidth: '22rem' },
         children: menu
       })
     ]
@@ -570,9 +698,30 @@ function UsageChip({ ctx }) {
 
 // -- detail page -------------------------------------------------------------------
 
+function ProviderButtons({ ctx, data, cfg }) {
+  const providers = providersOf(data)
+  const active = data?.provider || cfg.provider
+  return jsx('div', {
+    style: { display: 'flex', flexWrap: 'wrap', gap: '6px' },
+    children: providers.map(p =>
+      jsx(
+        'button',
+        {
+          type: 'button',
+          style: p.id === active ? ACTIVE_BTN_STYLE : BTN_STYLE,
+          onClick: () => updateConfig(ctx, { provider: p.id }),
+          children: p.configured === false ? `${p.label}（未配置）` : p.label
+        },
+        p.id
+      )
+    )
+  })
+}
+
 function ModelButtons({ ctx, data, cfg }) {
   const models = Array.isArray(data?.models) ? data.models : []
   const active = data?.model || cfg.model || ''
+  if (models.length === 0) return jsx('span', { style: TERTIARY, children: '该服务商无分模型用量' })
   if (models.length <= 1 && !cfg.model) {
     return jsx('span', { style: TERTIARY, children: active || '—' })
   }
@@ -622,7 +771,7 @@ function DailyBars({ last7 }) {
       return jsxs(
         'div',
         {
-          style: { display: 'grid', gridTemplateColumns: '6.5rem minmax(0, 1fr) 8.5rem', alignItems: 'center', gap: '8px', fontSize: '12px' },
+          style: { display: 'grid', gridTemplateColumns: '6.5rem minmax(0, 1fr) 10rem', alignItems: 'center', gap: '8px', fontSize: '12px' },
           children: [
             jsx('span', { style: TERTIARY, children: String(d.date || '').slice(5) }, 'date'),
             jsx(
@@ -635,7 +784,7 @@ function DailyBars({ last7 }) {
               },
               'bar'
             ),
-            jsx('span', { style: { ...SECONDARY, textAlign: 'right', fontVariantNumeric: 'tabular-nums' }, children: `${fmtMoney(d.cost)} · ${fmtTokens(d.tokens)}` }, 'v')
+            jsx('span', { style: { ...SECONDARY, textAlign: 'right', fontVariantNumeric: 'tabular-nums' }, children: usageParts(d).main }, 'v')
           ]
         },
         d.date
@@ -644,11 +793,106 @@ function DailyBars({ last7 }) {
   })
 }
 
-function DsPage({ ctx }) {
+function TokenPanel({ ctx, qc, data, cfg }) {
+  const [manual, setManual] = useState('')
+  const [saving, setSaving] = useState(false)
+  const providerId = data?.provider || cfg.provider
+  const meta = providerMeta(data, providerId)
+  const token = data?.token || null
+  const tokenBad = !!(token && token.valid === false)
+  const loginUrl = data?.login_url || meta.login_url
+  const isWeb = (data?.auth || meta.auth) === 'web'
+
+  const saveManual = () => {
+    const value = manual.trim()
+    if (!value) return
+    setSaving(true)
+    void (async () => {
+      try {
+        const res = await postToken(ctx, qc, providerId, value)
+        if (res.ok) {
+          host.notify({ kind: 'success', message: `${meta.label} Token 已保存并验证通过` })
+          setManual('')
+        } else {
+          host.notify({ kind: 'error', message: `Token 校验失败: ${res.error}` })
+        }
+      } catch (err) {
+        host.notifyError(err, '保存 Token 失败')
+      } finally {
+        setSaving(false)
+      }
+    })()
+  }
+
+  if (!isWeb) {
+    return jsxs('div', { style: { ...CARD_STYLE, display: 'flex', flexDirection: 'column', gap: '8px' }, children: [
+      jsxs('div', { style: { display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }, children: [
+        jsx('span', { style: TERTIARY, children: `${meta.label} API Key` }, 'k'),
+        jsx('span', { style: token && token.present ? SECONDARY : { color: 'var(--ui-accent)' }, children: token && token.present ? '已配置（Hermes secret scope）' : '未配置' }, 'status')
+      ] }, 'row'),
+      jsx('div', { style: { ...TERTIARY, fontSize: '11px', lineHeight: 1.6 }, children: token && token.present ? '该服务商使用 API Key（XIAOMI_API_KEY）查询用量与余额，无需登录。' : '在 Hermes 的 .env 中配置 XIAOMI_API_KEY 后重启 gateway。' }, 'hint')
+    ] })
+  }
+
+  const inputStyle = {
+    ...SECONDARY,
+    flex: '1 1 18rem',
+    minWidth: '12rem',
+    fontSize: '12px',
+    padding: '4px 8px',
+    borderRadius: '6px',
+    border: '1px solid var(--ui-stroke-secondary)',
+    background: 'transparent'
+  }
+
+  return jsxs('div', { style: { ...CARD_STYLE, display: 'flex', flexDirection: 'column', gap: '8px' }, children: [
+    jsxs('div', { style: { display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }, children: [
+      jsx('span', { style: TERTIARY, children: `${meta.label} Token` }, 'k'),
+      jsx('span', {
+        style: tokenBad ? { color: 'var(--ui-accent)' } : SECONDARY,
+        children: tokenBad ? '无效 / 已过期' : token && token.valid ? '有效' : token && token.present ? '未校验' : '未设置'
+      }, 'status')
+    ] }, 'row'),
+    jsxs('div', { style: { display: 'flex', gap: '8px', flexWrap: 'wrap' }, children: [
+      jsx('button', {
+        type: 'button',
+        style: BTN_STYLE,
+        onClick: () => {
+          if (openProviderLogin(meta.label, loginUrl)) {
+            startLoginWatch(ctx, qc, providerId)
+            host.notify({
+              kind: 'info',
+              message: `已在当前会话右侧预览打开 ${meta.label} 登录页；切回对话标签页登录，插件会自动检测 Token`
+            })
+          }
+        },
+        children: `打开 ${meta.label} 登录页（当前会话右侧预览）`
+      }, 'login'),
+      jsx('button', { type: 'button', style: BTN_STYLE, onClick: () => manualReadToken(ctx, qc, providerId), children: '读取页面 Token' }, 'read')
+    ] }, 'actions'),
+    jsxs('div', { style: { display: 'flex', gap: '8px', flexWrap: 'wrap', alignItems: 'center' }, children: [
+      jsx('input', {
+        type: 'password',
+        style: inputStyle,
+        placeholder: '或手动粘贴 Token…',
+        value: manual,
+        onChange: e => setManual(e.target.value)
+      }, 'input'),
+      jsx('button', { type: 'button', style: BTN_STYLE, disabled: saving || !manual.trim(), onClick: saveManual, children: saving ? '校验中…' : '保存 Token' }, 'save')
+    ] }, 'manual'),
+    jsx('div', {
+      style: { ...TERTIARY, fontSize: '11px', lineHeight: 1.6 },
+      children: `在内置预览浏览器打开 ${loginUrl || meta.login_url || ''} 并登录，插件会自动读取页面里的登录凭据并交给后端校验、保存到缓存文件。无需外部 CDP；首次读取会弹出该站点的脚本授权确认，允许一次即可。`
+    }, 'hint'),
+    data?.errors?.usage ? jsx('div', { style: { ...TERTIARY, fontSize: '11px' }, children: `用量接口: ${data.errors.usage}` }, 'err') : null
+  ] })
+}
+
+function LlmPage({ ctx }) {
   const cfg = useConfig()
   const qc = useQueryClient()
-  const { data, failed } = useSummary(ctx, cfg.model, cfg.refreshSeconds)
-  const refreshFresh = useRefreshSummary(ctx, qc, cfg.model)
+  const { data, failed } = useSummary(ctx, cfg.provider, cfg.model, cfg.refreshSeconds)
+  const refreshFresh = useRefreshSummary(ctx, qc, cfg.provider, cfg.model)
   const [busy, setBusy] = useState(false)
 
   const onRefresh = () => {
@@ -656,15 +900,29 @@ function DsPage({ ctx }) {
     Promise.resolve(refreshFresh()).finally(() => setBusy(false))
   }
 
+  const meta = providerMeta(data, data?.provider || cfg.provider)
   const today = data?.today || null
   const last7 = data?.last7 || null
   const balance = data?.balance || null
-  const info = primaryBalance(balance)
-  const token = data?.token || null
-  const tokenBad = !!(token && token.valid === false)
-  const usageErr = data?.errors?.usage || null
+  const bv = balanceView(balance)
+  const todayView = usageParts(today)
+  const last7View = usageParts(last7)
+  const cur = currencyOf(balance)
 
-  const rootStyle = { height: '100%', overflow: 'auto', padding: '18px 22px', display: 'flex', flexDirection: 'column', gap: '16px', fontSize: '13px' }
+  // The titlebar band (where the window controls and tab strip live) is published
+  // on <html> as --titlebar-band-height; --titlebar-height is zeroed inside this
+  // shell's content. Core pages start at --portal-page-top (3rem) so their title
+  // sits below the 34px window-controls bar; use the same token (fallback 3rem)
+  // so page controls never sit under min/max/close.
+  const rootStyle = {
+    height: '100%',
+    overflow: 'auto',
+    padding: 'var(--portal-page-top, 3rem) 22px 20px',
+    display: 'flex',
+    flexDirection: 'column',
+    gap: '16px',
+    fontSize: '13px'
+  }
 
   return jsxs('div', {
     style: rootStyle,
@@ -672,7 +930,7 @@ function DsPage({ ctx }) {
       jsxs('div', {
         style: { display: 'flex', alignItems: 'center', gap: '10px', flexWrap: 'wrap' },
         children: [
-          jsx('h2', { style: { fontSize: '16px', fontWeight: 600, margin: 0 }, children: 'DeepSeek 用量' }, 'title'),
+          jsx('h2', { style: { fontSize: '16px', fontWeight: 600, margin: 0 }, children: `${meta.label} 用量` }, 'title'),
           jsx('span', { style: { ...TERTIARY, fontSize: '11px' }, children: data?.updated_at ? `更新于 ${fmtUpdated(data.updated_at)}` : '' }, 'upd'),
           jsx('span', { style: { flex: '1 1 auto' } }, 'spacer'),
           jsx('button', { type: 'button', style: BTN_STYLE, onClick: onRefresh, disabled: busy, children: busy ? '刷新中…' : '立即刷新' }, 'refresh')
@@ -680,8 +938,13 @@ function DsPage({ ctx }) {
       }, 'header'),
 
       failed
-        ? jsx('div', { style: { ...CARD_STYLE, color: 'var(--ui-accent)' }, children: '后端不可用：确认 ds-usage 插件已在 plugins.enabled 中并已加载。' }, 'failed')
+        ? jsx('div', { style: { ...CARD_STYLE, color: 'var(--ui-accent)' }, children: '后端不可用：确认 llm-usage 插件已在 plugins.enabled 中并已加载。' }, 'failed')
         : null,
+
+      jsxs('div', { style: { ...CARD_STYLE, display: 'flex', alignItems: 'center', gap: '10px', flexWrap: 'wrap' }, children: [
+        jsx('span', { style: TERTIARY, children: '服务商' }, 'k'),
+        jsx(ProviderButtons, { ctx, data, cfg }, 'btns')
+      ] }, 'providers'),
 
       jsxs('div', { style: { ...CARD_STYLE, display: 'flex', alignItems: 'center', gap: '10px', flexWrap: 'wrap' }, children: [
         jsx('span', { style: TERTIARY, children: '模型' }, 'k'),
@@ -691,18 +954,18 @@ function DsPage({ ctx }) {
       jsxs('div', { style: { display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(200px, 1fr))', gap: '12px' }, children: [
         jsxs('div', { style: CARD_STYLE, children: [
           jsx('div', { style: { ...TERTIARY, fontSize: '11px', marginBottom: '6px' }, children: '余额' }, 't'),
-          jsx('div', { style: { fontSize: '22px', fontWeight: 600, fontVariantNumeric: 'tabular-nums' }, children: balanceText(balance) }, 'v'),
-          jsx('div', { style: { ...TERTIARY, fontSize: '11px', marginTop: '6px' }, children: info ? `充值 ${fmtMoney(info.topped_up)} · 赠送 ${fmtMoney(info.granted)}` : ((data?.errors && data.errors.balance) || '—') }, 'd')
+          jsx('div', { style: { fontSize: '22px', fontWeight: 600, fontVariantNumeric: 'tabular-nums' }, children: bv.main }, 'v'),
+          jsx('div', { style: { ...TERTIARY, fontSize: '11px', marginTop: '6px' }, children: bv.main !== '—' ? (bv.detail || '—') : ((data?.errors && data.errors.balance) || '—') }, 'd')
         ] }, 'bal'),
         jsxs('div', { style: CARD_STYLE, children: [
           jsx('div', { style: { ...TERTIARY, fontSize: '11px', marginBottom: '6px' }, children: '今日' }, 't'),
-          jsx('div', { style: { fontSize: '22px', fontWeight: 600, fontVariantNumeric: 'tabular-nums' }, children: fmtMoney(today?.cost) }, 'v'),
-          jsx('div', { style: { ...TERTIARY, fontSize: '11px', marginTop: '6px' }, children: `${fmtTokens(today?.tokens)} tok · ${fmtCount(today?.requests)} req` }, 'd')
+          jsx('div', { style: { fontSize: '22px', fontWeight: 600, fontVariantNumeric: 'tabular-nums' }, children: todayView.main }, 'v'),
+          jsx('div', { style: { ...TERTIARY, fontSize: '11px', marginTop: '6px' }, children: todayView.sub || '—' }, 'd')
         ] }, 'today'),
         jsxs('div', { style: CARD_STYLE, children: [
           jsx('div', { style: { ...TERTIARY, fontSize: '11px', marginBottom: '6px' }, children: '近7日' }, 't'),
-          jsx('div', { style: { fontSize: '22px', fontWeight: 600, fontVariantNumeric: 'tabular-nums' }, children: fmtMoney(last7?.cost) }, 'v'),
-          jsx('div', { style: { ...TERTIARY, fontSize: '11px', marginTop: '6px' }, children: last7 ? `${last7.start} ~ ${last7.end} · ${fmtTokens(last7.tokens)} tok · ${fmtCount(last7.requests)} req` : '—' }, 'd')
+          jsx('div', { style: { fontSize: '22px', fontWeight: 600, fontVariantNumeric: 'tabular-nums' }, children: last7View.main }, 'v'),
+          jsx('div', { style: { ...TERTIARY, fontSize: '11px', marginTop: '6px' }, children: last7 ? `${last7.start} ~ ${last7.end}${last7View.sub ? ` · ${last7View.sub}` : ''}` : '—' }, 'd')
         ] }, 'last7')
       ] }, 'cards'),
 
@@ -716,45 +979,17 @@ function DsPage({ ctx }) {
         jsx(IntervalButtons, { ctx, cfg }, 'btns')
       ] }, 'interval'),
 
-      jsxs('div', { style: { ...CARD_STYLE, display: 'flex', flexDirection: 'column', gap: '8px' }, children: [
-        jsxs('div', { style: { display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }, children: [
-          jsx('span', { style: TERTIARY, children: 'DeepSeek Token' }, 'k'),
-          jsx('span', {
-            style: tokenBad ? { color: 'var(--ui-accent)' } : SECONDARY,
-            children: tokenBad ? '无效 / 已过期' : token && token.valid ? '有效' : token && token.present ? '未校验' : '未设置'
-          }, 'status')
-        ] }, 'row'),
-        jsxs('div', { style: { display: 'flex', gap: '8px', flexWrap: 'wrap' }, children: [
-          jsx('button', {
-            type: 'button',
-            style: BTN_STYLE,
-            onClick: () => {
-              openDeepSeekLogin()
-              startLoginWatch(ctx, qc)
-              host.notify({
-                kind: 'info',
-                message: '已在当前会话右侧预览打开 DeepSeek 登录页；切回对话标签页登录，插件会自动检测 Token'
-              })
-            },
-            children: '打开 DeepSeek 登录页（当前会话右侧预览）'
-          }, 'login'),
-          jsx('button', { type: 'button', style: BTN_STYLE, onClick: () => manualReadToken(ctx, qc), children: '读取页面 Token' }, 'read')
-        ] }, 'actions'),
-        jsx('div', {
-          style: { ...TERTIARY, fontSize: '11px', lineHeight: 1.6 },
-          children: '在内置预览浏览器打开 platform.deepseek.com 并登录（手机号验证码 / 扫码），插件会自动读取页面里的 userToken 并交给后端校验、保存到 ~/.cache/ds-web-token。无需外部 CDP；首次读取会弹出该站点的脚本授权确认，允许一次即可。'
-        }, 'hint'),
-        usageErr ? jsx('div', { style: { ...TERTIARY, fontSize: '11px' }, children: `用量接口: ${usageErr}` }, 'err') : null
-      ] }, 'token')
+      jsx(TokenPanel, { ctx, qc, data, cfg }, 'token')
     ]
   })
 }
 
 // -- settings page ------------------------------------------------------------------
 
-function DsSettings({ ctx }) {
+function LlmSettings({ ctx }) {
   const cfg = useConfig()
-  const { data } = useSummary(ctx, cfg.model, cfg.refreshSeconds)
+  const { data } = useSummary(ctx, cfg.provider, cfg.model, cfg.refreshSeconds)
+  const providers = providersOf(data)
   const models = Array.isArray(data?.models) ? data.models : []
 
   const labelStyle = { ...TERTIARY, fontSize: '12px', marginBottom: '4px' }
@@ -771,13 +1006,22 @@ function DsSettings({ ctx }) {
     style: { padding: '16px', display: 'flex', flexDirection: 'column', gap: '18px', maxWidth: '520px' },
     children: [
       jsxs('div', { children: [
+        jsx('div', { style: labelStyle, children: '默认服务商' }, 'l'),
+        jsx('select', {
+          style: selectStyle,
+          value: cfg.provider,
+          onChange: e => updateConfig(ctx, { provider: e.target.value }),
+          children: providers.map(p => jsx('option', { value: p.id, children: p.configured === false ? `${p.label}（未配置凭据）` : p.label }, p.id))
+        }, 's')
+      ] }, 'provider'),
+      jsxs('div', { children: [
         jsx('div', { style: labelStyle, children: '展示模型' }, 'l'),
         jsx('select', {
           style: selectStyle,
           value: cfg.model,
           onChange: e => updateConfig(ctx, { model: e.target.value }),
           children: [
-            jsx('option', { value: '', children: '自动（近7日用量最高）' }, 'auto'),
+            jsx('option', { value: '', children: models.length ? '自动（近7日用量最高）' : '自动' }, 'auto'),
             ...models.map(m => jsx('option', { value: m, children: m }, m))
           ]
         }, 's')
@@ -796,7 +1040,7 @@ function DsSettings({ ctx }) {
           ]
         }, 's')
       ] }, 'interval'),
-      jsx('div', { style: { ...TERTIARY, fontSize: '11px', lineHeight: 1.6 }, children: 'Token 更新：回到聊天视图，点状态栏 DS 条目 →「打开 DeepSeek 登录页 / 更新 Token」，在内置预览里登录后自动读取。' }, 'hint')
+      jsx('div', { style: { ...TERTIARY, fontSize: '11px', lineHeight: 1.6 }, children: 'Token 更新 / 登录：回到聊天视图，点状态栏 LLM Usage 条目 →「打开登录页 / 更新 Token」。也可在详情页手动粘贴 Token。' }, 'hint')
     ]
   })
 }
@@ -805,18 +1049,13 @@ function DsSettings({ ctx }) {
 
 export default {
   id: ID, // must match the folder name
-  name: 'DS Usage',
+  name: 'LLM Usage',
   capabilities: ['preview.executeJavaScript'],
   register(ctx) {
     // Load persisted config once per plugin load.
     try {
       const saved = ctx.storage.get(STORAGE_KEY, null)
-      if (saved && typeof saved === 'object') {
-        configStore.set({
-          model: typeof saved.model === 'string' ? saved.model : '',
-          refreshSeconds: normalizeSeconds(saved.refreshSeconds)
-        })
-      }
+      if (saved) configStore.set(normalizeConfig(saved))
     } catch {
       // keep defaults
     }
@@ -831,24 +1070,24 @@ export default {
     ctx.register({
       id: 'page',
       area: ROUTES_AREA,
-      data: { path: '/ds-usage' },
-      render: () => jsx(DsPage, { ctx })
+      data: { path: ROUTE },
+      render: () => jsx(LlmPage, { ctx })
     })
 
     ctx.register({
       id: 'nav',
       area: SIDEBAR_NAV_AREA,
-      data: { path: '/ds-usage', label: 'DS 用量', codicon: 'graph' }
+      data: { path: ROUTE, label: '模型用量', codicon: 'graph' }
     })
 
     ctx.register({
       id: 'palette-open',
       area: PALETTE_AREA,
       data: {
-        id: 'ds-usage.open',
-        label: 'DS Usage: 打开用量详情',
-        keywords: ['ds', 'deepseek', 'usage', 'balance', '用量', '余额'],
-        run: () => host.navigate('/ds-usage')
+        id: 'llm-usage.open',
+        label: 'LLM Usage: 打开用量详情',
+        keywords: ['llm', 'usage', 'balance', '用量', '余额', 'deepseek', 'longcat', 'bigmodel', 'mimo'],
+        run: () => host.navigate(ROUTE)
       }
     })
 
@@ -856,12 +1095,15 @@ export default {
       id: 'palette-refresh',
       area: PALETTE_AREA,
       data: {
-        id: 'ds-usage.refresh',
-        label: 'DS Usage: 立即刷新',
-        keywords: ['ds', 'deepseek', 'refresh', '刷新'],
+        id: 'llm-usage.refresh',
+        label: 'LLM Usage: 立即刷新',
+        keywords: ['llm', 'usage', 'refresh', '刷新'],
         run: () => {
           try {
-            void ctx.rest(`/summary?fresh=1${configStore.get().model ? `&model=${encodeURIComponent(configStore.get().model)}` : ''}`)
+            const cur = configStore.get()
+            const params = new URLSearchParams({ provider: cur.provider, fresh: '1' })
+            if (cur.model) params.set('model', cur.model)
+            void ctx.rest(`/summary?${params.toString()}`)
           } catch {
             // ignore
           }
@@ -873,20 +1115,24 @@ export default {
       id: 'palette-login',
       area: PALETTE_AREA,
       data: {
-        id: 'ds-usage.login',
-        label: 'DS Usage: 打开 DeepSeek 登录页',
-        keywords: ['ds', 'deepseek', 'login', 'token', '登录'],
-        run: () => openDeepSeekLogin()
+        id: 'llm-usage.login',
+        label: 'LLM Usage: 打开当前服务商登录页',
+        keywords: ['llm', 'usage', 'login', 'token', '登录'],
+        run: () => {
+          const cur = configStore.get()
+          const meta = providerMeta(null, cur.provider)
+          if (meta.auth === 'web' && meta.login_url) openProviderLogin(meta.label, meta.login_url)
+        }
       }
     })
 
     if (typeof ctx.registerSettingsPage === 'function') {
       ctx.registerSettingsPage({
         id: 'settings',
-        title: 'DS Usage',
+        title: 'LLM Usage',
         icon: 'graph',
         order: 60,
-        render: () => jsx(DsSettings, { ctx })
+        render: () => jsx(LlmSettings, { ctx })
       })
     }
 
