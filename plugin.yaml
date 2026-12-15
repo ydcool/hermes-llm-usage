@@ -10,4 +10,7 @@ requires_hermes: ">=1.0.4"
 capabilities: []
 provides_tools: []
 provides_hooks: []
-requires_env: []
+requires_env:
+  - name: DEEPSEEK_API_KEY
+    description: "DeepSeek 开放平台 API Key（用于查询账户余额；未配置时仅不显示余额）"
+    secret: true
