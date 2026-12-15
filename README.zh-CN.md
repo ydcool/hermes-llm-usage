@@ -164,7 +164,7 @@ cp desktop/plugin.js /tmp/chk.mjs && node --check /tmp/chk.mjs
   `TOKEN_SCRIPTS`、README 矩阵与域名披露）改动，并在真实 Hermes Desktop 中验证。
 - 详情页顶部 padding 必须用 `var(--portal-page-top, 3rem)`，避免被窗口控制按钮覆盖。
 - 提交信息用中文，保留 `Model:` / `Provider:` trailer；提交前确认 `git config user.email`
-  已脱敏（`alice@users.noreply.github.com`），详见 `AGENTS.md`。
+  已脱敏（提交身份见 AGENTS.md），详见 `AGENTS.md`。
 
 ## 故障排查
 

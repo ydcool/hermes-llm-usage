@@ -169,8 +169,10 @@ repo owner / maintainer 提交，描述里要重复 Disclosure）。规则以对
 1. **禁止**出现个人/机器路径：`C:\Users\<name>`、`/mnt/c/...`、`/root/...`、`/data/...`、
    真实家目录、真实主机名。文档与注释只用 `~`、`%LOCALAPPDATA%`、`$HERMES_HOME` 等通用写法。
 2. **禁止**出现真实邮箱、内网 IP、内网域名、主机编号、员工/账号名、会话标题。
-   git 身份固定：`Alice <alice@users.noreply.github.com>`（仓库局部 `git config user.email`
-   覆盖全局）。**写提交前先确认** `git config user.email` 输出的是这个地址。
+   git 提交身份例外：固定为 GitHub 默认身份（`Dominic Yin` + GitHub 公开邮箱；仓库局部
+   `git config user.name` / `user.email` 覆盖全局，以 `git config --local -l` 当前值为准）。
+   **写提交前先确认**两者输出正确；不得出现带主机名 / 工号片段 / `.wsl` 后缀的邮箱。
+   该邮箱不要写进仓库里的文档、代码或示例。
 3. **禁止**把 token / API key / cookie 提交进仓库或贴进提交信息、issue、截图。
    代码示例用 `sk-xxxx`、`eyJ...` 之类明显占位符。
 4. 截图：只截插件页面区域，确认无侧边栏会话标题、用户名、路径、邮箱、内网地址后再入库。
