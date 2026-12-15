@@ -1,7 +1,7 @@
 {
   "name": "llm-usage",
   "label": "LLM Usage",
-  "description": "多模型服务商用量（当日/近7日）与余额，显示在 Hermes Desktop 状态栏。",
-  "version": "2.1.0",
+  "description": "Multi-provider LLM usage and balance for the Hermes Desktop status bar.",
+  "version": "2.2.0",
   "api": "plugin_api.py"
 }

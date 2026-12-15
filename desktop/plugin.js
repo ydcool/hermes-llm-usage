@@ -41,6 +41,7 @@ import {
   TooltipTrigger,
   host,
   openPreview,
+  usePluginI18n,
   useQuery,
   useQueryClient
 } from '@hermes/plugin-sdk'
@@ -52,6 +53,287 @@ const ROUTE = '/llm-usage'
 const STORAGE_KEY = 'config'
 const REFRESH_OPTIONS = [30, 60, 120, 300]
 const DEFAULT_CONFIG = { provider: 'deepseek', model: '', refreshSeconds: 60 }
+
+// -- i18n ---------------------------------------------------------------------
+// Plugin-scoped locale bundles (ctx.i18n.register). Resolution: app locale →
+// our `en` bundle → raw key. Components read the reactive `usePluginI18n(ID)`;
+// module-level helpers use `tr()` (ctx.i18n.t after register). Other app
+// locales (ja/de/fr/…) fall back to English.
+const MESSAGES = {
+  en: {
+    common: {
+      unknownError: 'Unknown error',
+      noData: 'No data',
+      loading: 'Loading…',
+      backendDown: 'Backend unavailable — check that the llm-usage plugin is enabled in plugins.enabled and loaded.'
+    },
+    balance: {
+      topupGranted: (topped, granted) => `Top-up ${topped} · Granted ${granted}`,
+      total: v => `Total ${v}`,
+      expire: v => `Expires ${v}`,
+      dailyAvg: v => `Daily avg ${v}`,
+      exhaustedDays: n => `~${n} days left`,
+      remaining: v => `Left ${v} tok`,
+      remainingShort: v => `Left ${v} tok`
+    },
+    notify: {
+      refreshFailed: 'LLM Usage refresh failed',
+      loginOpened: label => `${label} login page opened — the token is detected automatically after you sign in`,
+      openLoginFailed: 'Could not open the login page',
+      tokenUpdated: label => `${label} token updated and active`,
+      tokenInvalid: err => `Token check failed: ${err}`,
+      readRejected: msg => `Page read was refused: ${msg}`,
+      tokenSaved: label => `${label} token saved and verified`,
+      readFailed: 'Failed to read the page token',
+      saveFailed: 'Failed to save the token',
+      pageOpenedRight: label =>
+        `${label} login page opened in the right-hand preview of this session; switch back to the chat tab to sign in — the token is detected automatically`
+    },
+    preview: { loginLabel: id => `${id} login` },
+    read: {
+      noPreview: 'Open the provider console in the preview pane first (menu → Open login page)',
+      noToken: 'No login token found on the page yet — finish signing in, then read again'
+    },
+    chip: {
+      unavailable: 'LLM Usage: data unavailable',
+      tooltip: (label, model, today, last7, balance) =>
+        `${label}${model ? ` · ${model}` : ''} · Today ${today} · 7d ${last7} · Balance ${balance}`,
+      today: v => `Today ${v}`,
+      balance: v => `Left ${v}`
+    },
+    menu: {
+      today: 'Today',
+      last7: 'Last 7 days',
+      balance: 'Balance',
+      backendDown: 'Backend unavailable — check that the llm-usage plugin is enabled',
+      tokenWarn: 'Token needs updating — open the login page to refresh',
+      updatedAt: (when, secs) => `Updated ${when} · every ${secs}s`,
+      notConfigured: ' (no credentials)',
+      interval: (cur, next) => `Refresh interval: ${cur}s (switch to ${next}s)`,
+      refreshNow: 'Refresh now',
+      openLogin: label => `Open ${label} login page / update token`,
+      readPageToken: 'Read page token (already signed in)',
+      credOauth: 'Hermes sign-in (Nous Portal)',
+      credAdmin: env => `Admin Key (${env})`,
+      credApiKey: env => `API Key (${env})`,
+      credUsing: (label, cred) => `${label} uses ${cred}`,
+      openDetail: 'Open details page'
+    },
+    providers: {
+      notConfigured: label => `${label} (not configured)`,
+      notConfiguredCred: label => `${label} (no credentials)`
+    },
+    models: { nonePerModel: 'No per-model usage for this provider' },
+    token: {
+      label: label => `${label} Token`,
+      kindAccount: 'Account',
+      loggedIn: 'Signed in (Hermes OAuth)',
+      notLoggedIn: 'Not signed in',
+      configured: 'Configured (Hermes secret scope)',
+      notConfigured: 'Not configured',
+      orExtra: ' You can also set OPENROUTER_MANAGEMENT_KEY for account balance and per-day/per-model activity.',
+      hintOauth:
+        "Uses Hermes' own Nous Portal sign-in (hermes login / /login); Hermes manages the credential — this plugin neither reads nor stores it.",
+      hintConfigured: (env, extra) => `This provider uses ${env} for usage/balance — no login needed.${extra}`,
+      hintMissing: (env, orKey) => `Set ${env}${orKey} in Hermes' .env and restart the gateway.`,
+      orKey: ' (or OPENROUTER_MANAGEMENT_KEY)',
+      statusInvalid: 'Invalid / expired',
+      statusValid: 'Valid',
+      statusUnverified: 'Not verified',
+      statusUnset: 'Not set',
+      openLoginBtn: label => `Open ${label} login page (right-hand preview of this session)`,
+      readPageToken: 'Read page token',
+      pastePlaceholder: 'Or paste a token manually…',
+      validating: 'Checking…',
+      save: 'Save token',
+      loginHint: url =>
+        `Sign in at ${url} in the in-app preview browser; the plugin reads the page credential and the backend validates and saves it to a cache file. No external CDP needed; the first read asks for script permission on that site (allow once).`,
+      usageApiError: err => `Usage API: ${err}`
+    },
+    page: {
+      title: label => `${label} usage`,
+      updated: when => `Updated ${when}`,
+      refreshing: 'Refreshing…',
+      refresh: 'Refresh now',
+      provider: 'Provider',
+      model: 'Model',
+      balance: 'Balance',
+      today: 'Today',
+      last7: 'Last 7 days',
+      dailyTitle: 'Daily usage (last 7 days)',
+      interval: 'Refresh interval'
+    },
+    settings: {
+      defaultProvider: 'Default provider',
+      displayModel: 'Displayed model',
+      auto: 'Auto',
+      autoHighest: 'Auto (highest 7-day usage)',
+      refreshRate: 'Refresh rate',
+      sec30: '30 seconds',
+      min1: '1 minute (default)',
+      min2: '2 minutes',
+      min5: '5 minutes',
+      hint: 'Token update / login: go back to the chat view, click the LLM Usage status-bar item → "Open login page / update token". You can also paste a token on the details page.'
+    },
+    nav: { label: 'Model usage' },
+    palette: {
+      open: 'LLM Usage: Open usage details',
+      refresh: 'LLM Usage: Refresh now',
+      login: 'LLM Usage: Open current provider login page'
+    },
+    errors: {
+      noApiKey: "Not configured — set this provider's API / Admin key",
+      noToken: 'No web token — sign in via the login page',
+      noLogin: 'Not signed into Nous Portal (hermes login)',
+      tokenInvalid: 'Token invalid or expired — open the login page to refresh'
+    }
+  },
+  zh: {
+    common: {
+      unknownError: '未知错误',
+      noData: '暂无数据',
+      loading: '加载中…',
+      backendDown: '后端不可用：确认 llm-usage 插件已在 plugins.enabled 中并已加载。'
+    },
+    balance: {
+      topupGranted: (topped, granted) => `充值 ${topped} · 赠送 ${granted}`,
+      total: v => `总额 ${v}`,
+      expire: v => `到期 ${v}`,
+      dailyAvg: v => `日均 ${v}`,
+      exhaustedDays: n => `约 ${n} 天`,
+      remaining: v => `剩 ${v} tok`,
+      remainingShort: v => `余 ${v} tok`
+    },
+    notify: {
+      refreshFailed: 'LLM Usage 刷新失败',
+      loginOpened: label => `已打开 ${label} 登录页，登录后自动检测 Token`,
+      openLoginFailed: '无法打开登录页',
+      tokenUpdated: label => `${label} Token 已更新并生效`,
+      tokenInvalid: err => `Token 校验失败: ${err}`,
+      readRejected: msg => `读取页面被拒绝：${msg}`,
+      tokenSaved: label => `${label} Token 已保存并验证通过`,
+      readFailed: '读取页面 Token 失败',
+      saveFailed: '保存 Token 失败',
+      pageOpenedRight: label => `已在当前会话右侧预览打开 ${label} 登录页；切回对话标签页登录，插件会自动检测 Token`
+    },
+    preview: { loginLabel: id => `${id} 登录` },
+    read: {
+      noPreview: '先在右侧预览打开该服务商的控制台（菜单 → 打开登录页）',
+      noToken: '页面里还没找到登录 Token，先完成登录再读取'
+    },
+    chip: {
+      unavailable: 'LLM Usage: 数据不可用',
+      tooltip: (label, model, today, last7, balance) =>
+        `${label}${model ? ` · ${model}` : ''} · 今日 ${today} · 近7日 ${last7} · 余额 ${balance}`,
+      today: v => `今日 ${v}`,
+      balance: v => `余 ${v}`
+    },
+    menu: {
+      today: '今日',
+      last7: '近7日',
+      balance: '余额',
+      backendDown: '后端不可用 — 确认 llm-usage 插件已启用',
+      tokenWarn: 'Token 需要更新 — 打开登录页获取',
+      updatedAt: (when, secs) => `更新于 ${when} · 每 ${secs}s`,
+      notConfigured: '  （未配置凭据）',
+      interval: (cur, next) => `刷新间隔：${cur}s（切换为 ${next}s）`,
+      refreshNow: '立即刷新',
+      openLogin: label => `打开 ${label} 登录页 / 更新 Token`,
+      readPageToken: '读取页面 Token（已登录）',
+      credOauth: 'Hermes 登录（Nous Portal）',
+      credAdmin: env => `Admin Key（${env}）`,
+      credApiKey: env => `API Key（${env}）`,
+      credUsing: (label, cred) => `${label} 使用 ${cred}`,
+      openDetail: '打开详情页'
+    },
+    providers: {
+      notConfigured: label => `${label}（未配置）`,
+      notConfiguredCred: label => `${label}（未配置凭据）`
+    },
+    models: { nonePerModel: '该服务商无分模型用量' },
+    token: {
+      label: label => `${label} Token`,
+      kindAccount: '账号',
+      loggedIn: '已登录（Hermes OAuth）',
+      notLoggedIn: '未登录',
+      configured: '已配置（Hermes secret scope）',
+      notConfigured: '未配置',
+      orExtra: ' 另可配置 OPENROUTER_MANAGEMENT_KEY 获取账户余额与分日/分模型明细。',
+      hintOauth: '使用 Hermes 自带的 Nous Portal 登录（hermes login / /login）；凭据由 Hermes 管理，插件不读取也不保存。',
+      hintConfigured: (env, extra) => `该服务商使用 ${env} 查询用量/余额，无需登录。${extra}`,
+      hintMissing: (env, orKey) => `在 Hermes 的 .env 中配置 ${env}${orKey} 后重启 gateway。`,
+      orKey: '（或 OPENROUTER_MANAGEMENT_KEY）',
+      statusInvalid: '无效 / 已过期',
+      statusValid: '有效',
+      statusUnverified: '未校验',
+      statusUnset: '未设置',
+      openLoginBtn: label => `打开 ${label} 登录页（当前会话右侧预览）`,
+      readPageToken: '读取页面 Token',
+      pastePlaceholder: '或手动粘贴 Token…',
+      validating: '校验中…',
+      save: '保存 Token',
+      loginHint: url =>
+        `在内置预览浏览器打开 ${url} 并登录，插件会自动读取页面里的登录凭据并交给后端校验、保存到缓存文件。无需外部 CDP；首次读取会弹出该站点的脚本授权确认，允许一次即可。`,
+      usageApiError: err => `用量接口: ${err}`
+    },
+    page: {
+      title: label => `${label} 用量`,
+      updated: when => `更新于 ${when}`,
+      refreshing: '刷新中…',
+      refresh: '立即刷新',
+      provider: '服务商',
+      model: '模型',
+      balance: '余额',
+      today: '今日',
+      last7: '近7日',
+      dailyTitle: '近7日每日用量',
+      interval: '刷新间隔'
+    },
+    settings: {
+      defaultProvider: '默认服务商',
+      displayModel: '展示模型',
+      auto: '自动',
+      autoHighest: '自动（近7日用量最高）',
+      refreshRate: '刷新频率',
+      sec30: '30 秒',
+      min1: '1 分钟（默认）',
+      min2: '2 分钟',
+      min5: '5 分钟',
+      hint: 'Token 更新 / 登录：回到聊天视图，点状态栏 LLM Usage 条目 →「打开登录页 / 更新 Token」。也可在详情页手动粘贴 Token。'
+    },
+    nav: { label: '模型用量' },
+    palette: {
+      open: 'LLM Usage: 打开用量详情',
+      refresh: 'LLM Usage: 立即刷新',
+      login: 'LLM Usage: 打开当前服务商登录页'
+    },
+    errors: {
+      noApiKey: '未配置凭据 — 需设置该服务商的 API/Admin Key',
+      noToken: '没有 Web Token — 请通过登录页登录',
+      noLogin: '未登录 Nous Portal（hermes login）',
+      tokenInvalid: 'Token 无效或已过期 — 打开登录页重新获取'
+    }
+  }
+}
+
+let pluginCtx = null
+
+function lookupMessage(bundle, key) {
+  return String(key)
+    .split('.')
+    .reduce((acc, part) => (acc && typeof acc === 'object' ? acc[part] : undefined), bundle)
+}
+
+/** Module-level translator (handlers / notifications); React components use usePluginI18n. */
+function tr(key, ...args) {
+  if (pluginCtx && pluginCtx.i18n && typeof pluginCtx.i18n.t === 'function') {
+    const out = pluginCtx.i18n.t(key, ...args)
+    if (out !== key) return out
+  }
+  const fallback = lookupMessage(MESSAGES.en, key)
+  if (typeof fallback === 'function') return String(fallback(...args))
+  return fallback === undefined ? key : String(fallback)
+}
 
 // Fallback provider list if the backend has not answered yet.
 const FALLBACK_PROVIDERS = [
@@ -227,32 +509,48 @@ function currencyOf(balance) {
 }
 
 /** Normalized balance view: money infos first, else token packs. */
-function balanceView(balance) {
-  if (!balance) return { main: '—', detail: '' }
+function balanceView(balance, t) {
+  if (!balance) return { main: '—', detail: '', short: '—' }
   const info = Array.isArray(balance.infos) && balance.infos.length ? balance.infos[0] : null
   if (info) {
     const cur = info.currency || 'CNY'
     return {
       main: fmtMoney(info.total, cur),
-      detail: `充值 ${fmtMoney(info.topped_up, cur)} · 赠送 ${fmtMoney(info.granted, cur)}`,
+      detail: t('balance.topupGranted', fmtMoney(info.topped_up, cur), fmtMoney(info.granted, cur)),
       short: fmtMoney(info.total, cur)
     }
   }
-  const t = balance.tokens
-  if (t && (t.remaining !== null || t.total !== null)) {
+  const tokens = balance.tokens
+  if (tokens && (tokens.remaining !== null || tokens.total !== null)) {
     const parts = []
-    if (t.total) parts.push(`总额 ${fmtTokens(t.total)}`)
-    else if (t.source) parts.push(String(t.source))
-    if (t.expire) parts.push(`到期 ${String(t.expire).slice(0, 16)}`)
-    if (t.daily_avg) parts.push(`日均 ${fmtTokens(t.daily_avg)}`)
-    if (t.exhausted_days !== null && t.exhausted_days !== undefined) parts.push(`约 ${t.exhausted_days} 天`)
+    if (tokens.total) parts.push(t('balance.total', fmtTokens(tokens.total)))
+    else if (tokens.source) parts.push(String(tokens.source))
+    if (tokens.expire) parts.push(t('balance.expire', String(tokens.expire).slice(0, 16)))
+    if (tokens.daily_avg) parts.push(t('balance.dailyAvg', fmtTokens(tokens.daily_avg)))
+    if (tokens.exhausted_days !== null && tokens.exhausted_days !== undefined) {
+      parts.push(t('balance.exhaustedDays', tokens.exhausted_days))
+    }
     return {
-      main: `剩 ${fmtTokens(t.remaining)} tok`,
+      main: t('balance.remaining', fmtTokens(tokens.remaining)),
       detail: parts.join(' · '),
-      short: `余 ${fmtTokens(t.remaining)} tok`
+      short: t('balance.remainingShort', fmtTokens(tokens.remaining))
     }
   }
   return { main: '—', detail: '', short: '—' }
+}
+
+/** Localize the backend's machine-ish error codes (`no_api_key`, `token_invalid: ...`). */
+function errText(t, raw) {
+  const s = String(raw || '')
+  if (!s) return '—'
+  if (s === 'no_api_key') return t('errors.noApiKey')
+  if (s === 'no_token') return t('errors.noToken')
+  if (s === 'no_login') return t('errors.noLogin')
+  if (s.startsWith('token_invalid')) {
+    const detail = s.includes(':') ? s.slice(s.indexOf(':') + 1).trim() : ''
+    return detail ? `${t('errors.tokenInvalid')} (${detail})` : t('errors.tokenInvalid')
+  }
+  return s
 }
 
 /** One-line usage row: money (when the provider reports cost) + tokens + requests. */
@@ -303,7 +601,7 @@ function useRefreshSummary(ctx, qc, provider, model) {
       qc.setQueryData([ID, 'summary', provider, model || ''], data)
       return data
     } catch (err) {
-      host.notifyError(err, 'LLM Usage 刷新失败')
+      host.notifyError(err, tr('notify.refreshFailed'))
       return null
     }
   }, [ctx, qc, provider, model])
@@ -314,10 +612,10 @@ function useRefreshSummary(ctx, qc, provider, model) {
 function openProviderLogin(providerId, loginUrl) {
   if (!loginUrl) return false
   try {
-    openPreview({ kind: 'url', label: `${providerId} 登录`, source: loginUrl, url: loginUrl })
+    openPreview({ kind: 'url', label: tr('preview.loginLabel', providerId), source: loginUrl, url: loginUrl })
     return true
   } catch (err) {
-    host.notifyError(err, '无法打开登录页')
+    host.notifyError(err, tr('notify.openLoginFailed'))
     return false
   }
 }
@@ -344,7 +642,7 @@ async function postToken(ctx, qc, provider, token) {
     }
     return { ok: true }
   }
-  return { ok: false, error: (res && res.error) || '未知错误' }
+  return { ok: false, error: (res && res.error) || tr('common.unknownError') }
 }
 
 let loginWatchDispose = null
@@ -387,10 +685,10 @@ function startLoginWatch(ctx, qc, providerId) {
         const saved = await postToken(ctx, qc, providerId, read.token)
         if (saved.ok) {
           stopLoginWatch()
-          host.notify({ kind: 'success', message: `${meta.label} Token 已更新并生效` })
+          host.notify({ kind: 'success', message: tr('notify.tokenUpdated', meta.label) })
         } else {
           stopLoginWatch()
-          host.notify({ kind: 'error', message: `Token 校验失败: ${saved.error}` })
+          host.notify({ kind: 'error', message: tr('notify.tokenInvalid', saved.error) })
         }
       }
     } catch (err) {
@@ -398,7 +696,7 @@ function startLoginWatch(ctx, qc, providerId) {
       // Consent refused / origin changed: stop. Transient "no page" keeps waiting.
       if (/not allowed|refused|origin|undeclared/i.test(msg)) {
         stopLoginWatch()
-        host.notify({ kind: 'warning', message: `读取页面被拒绝：${msg}` })
+        host.notify({ kind: 'warning', message: tr('notify.readRejected', msg) })
       }
     } finally {
       busy = false
@@ -419,18 +717,15 @@ function manualReadToken(ctx, qc, providerId) {
       if (!read.ok) {
         host.notify({
           kind: 'warning',
-          message:
-            read.reason === 'no_preview'
-              ? '先在右侧预览打开该服务商的控制台（菜单 → 打开登录页）'
-              : '页面里还没找到登录 Token，先完成登录再读取'
+          message: read.reason === 'no_preview' ? tr('read.noPreview') : tr('read.noToken')
         })
         return
       }
       const saved = await postToken(ctx, qc, providerId, read.token)
-      if (saved.ok) host.notify({ kind: 'success', message: `${meta.label} Token 已保存并验证通过` })
-      else host.notify({ kind: 'error', message: `Token 校验失败: ${saved.error}` })
+      if (saved.ok) host.notify({ kind: 'success', message: tr('notify.tokenSaved', meta.label) })
+      else host.notify({ kind: 'error', message: tr('notify.tokenInvalid', saved.error) })
     } catch (err) {
-      host.notifyError(err, '读取页面 Token 失败')
+      host.notifyError(err, tr('notify.readFailed'))
     }
   })()
 }
@@ -456,6 +751,7 @@ function cycleInterval(ctx, currentSeconds) {
 }
 
 function UsageChip({ ctx }) {
+  const t = usePluginI18n(ID)
   const cfg = useConfig()
   const qc = useQueryClient()
   const { data, failed } = useSummary(ctx, cfg.provider, cfg.model, cfg.refreshSeconds)
@@ -474,15 +770,15 @@ function UsageChip({ ctx }) {
   const loginUrl = data?.login_url || activeMeta.login_url
   const isWeb = (data?.auth || activeMeta.auth) === 'web'
 
-  const bv = balanceView(balance)
+  const bv = balanceView(balance, t)
   const cur = data?.currency || currencyOf(balance)
   const todayView = usageParts(today, cur)
   const last7View = usageParts(last7, cur)
 
   const tooltip = failed
-    ? 'LLM Usage: 数据不可用'
+    ? t('chip.unavailable')
     : data
-      ? `${activeMeta.label}${model ? ` · ${model}` : ''} · 今日 ${todayView.main} · 近7日 ${last7View.main} · 余额 ${bv.main}`
+      ? t('chip.tooltip', activeMeta.label, model, todayView.main, last7View.main, bv.main)
       : 'LLM Usage'
 
   const chipChildren = failed
@@ -492,8 +788,8 @@ function UsageChip({ ctx }) {
         model
           ? jsx('span', { style: { ...SECONDARY, maxWidth: '7rem', overflow: 'hidden', textOverflow: 'ellipsis' }, children: modelShort(model) }, 'model')
           : null,
-        jsx('span', { style: TERTIARY, children: `今日 ${todayView.main}` }, 'today'),
-        jsx('span', { style: SECONDARY, children: `余 ${bv.short || bv.main}` }, 'bal')
+        jsx('span', { style: TERTIARY, children: t('chip.today', todayView.main) }, 'today'),
+        jsx('span', { style: SECONDARY, children: t('chip.balance', bv.short || bv.main) }, 'bal')
       ].filter(Boolean)
 
   const trigger = jsx(DropdownMenuTrigger, {
@@ -525,9 +821,9 @@ function UsageChip({ ctx }) {
   )
 
   if (failed) {
-    menu.push(jsx(DropdownMenuItem, { onSelect: e => e.preventDefault(), children: jsx('span', { style: MUTED, children: '后端不可用 — 确认 llm-usage 插件已启用' }) }, 'failed'))
+    menu.push(jsx(DropdownMenuItem, { onSelect: e => e.preventDefault(), children: jsx('span', { style: MUTED, children: t('menu.backendDown') }) }, 'failed'))
   } else if (!data) {
-    menu.push(jsx(DropdownMenuItem, { onSelect: e => e.preventDefault(), children: jsx('span', { style: MUTED, children: '加载中…' }) }, 'loading'))
+    menu.push(jsx(DropdownMenuItem, { onSelect: e => e.preventDefault(), children: jsx('span', { style: MUTED, children: t('common.loading') }) }, 'loading'))
   } else {
     menu.push(
       jsx(
@@ -537,7 +833,7 @@ function UsageChip({ ctx }) {
           children: jsxs('div', {
             className: 'flex w-full items-center justify-between gap-4',
             children: [
-              jsx('span', { style: TERTIARY, children: '今日' }, 'k'),
+              jsx('span', { style: TERTIARY, children: t('menu.today') }, 'k'),
               jsx('span', { style: SECONDARY, children: todayView.sub ? `${todayView.main} · ${todayView.sub}` : todayView.main }, 'v')
             ]
           })
@@ -553,7 +849,7 @@ function UsageChip({ ctx }) {
           children: jsxs('div', {
             className: 'flex w-full items-center justify-between gap-4',
             children: [
-              jsx('span', { style: TERTIARY, children: '近7日' }, 'k'),
+              jsx('span', { style: TERTIARY, children: t('menu.last7') }, 'k'),
               jsx('span', { style: SECONDARY, children: last7View.sub ? `${last7View.main} · ${last7View.sub}` : last7View.main }, 'v')
             ]
           })
@@ -570,10 +866,10 @@ function UsageChip({ ctx }) {
           children: jsxs('div', {
             className: 'flex w-full items-center justify-between gap-4',
             children: [
-              jsx('span', { style: TERTIARY, children: '余额' }, 'k'),
+              jsx('span', { style: TERTIARY, children: t('menu.balance') }, 'k'),
               jsx('span', {
                 style: SECONDARY,
-                children: bv.main !== '—' ? (bv.detail ? `${bv.main}（${bv.detail}）` : bv.main) : (balErr || '—')
+                children: bv.main !== '—' ? (bv.detail ? `${bv.main}（${bv.detail}）` : bv.main) : (balErr ? errText(t, balErr) : '—')
               }, 'v')
             ]
           })
@@ -587,7 +883,7 @@ function UsageChip({ ctx }) {
           DropdownMenuItem,
           {
             onSelect: () => host.navigate(ROUTE),
-            children: jsx('span', { style: { color: 'var(--ui-accent)' }, children: 'Token 需要更新 — 打开登录页获取' })
+            children: jsx('span', { style: { color: 'var(--ui-accent)' }, children: t('menu.tokenWarn') })
           },
           'token-warn'
         )
@@ -595,7 +891,7 @@ function UsageChip({ ctx }) {
     }
     if (data.updated_at) {
       menu.push(
-        jsx(DropdownMenuItem, { onSelect: e => e.preventDefault(), children: jsx('span', { style: { ...MUTED, fontSize: '10px' }, children: `更新于 ${fmtUpdated(data.updated_at)} · 每 ${cfg.refreshSeconds}s` }) }, 'updated')
+        jsx(DropdownMenuItem, { onSelect: e => e.preventDefault(), children: jsx('span', { style: { ...MUTED, fontSize: '10px' }, children: t('menu.updatedAt', fmtUpdated(data.updated_at), cfg.refreshSeconds) }) }, 'updated')
       )
     }
   }
@@ -614,7 +910,7 @@ function UsageChip({ ctx }) {
             children: [
               `${active ? '✓ ' : '　'}${p.label}`,
               p.configured === false
-                ? jsx('span', { style: { ...MUTED, fontSize: '10px' }, children: '  （未配置凭据）' }, 'cfg')
+                ? jsx('span', { style: { ...MUTED, fontSize: '10px' }, children: t('menu.notConfigured') }, 'cfg')
                 : null
             ].filter(Boolean)
           })
@@ -647,7 +943,7 @@ function UsageChip({ ctx }) {
   menu.push(
     jsx(DropdownMenuItem, {
       onSelect: () => cycleInterval(ctx, cfg.refreshSeconds),
-      children: `刷新间隔：${cfg.refreshSeconds}s（切换为 ${REFRESH_OPTIONS[(REFRESH_OPTIONS.indexOf(Number(cfg.refreshSeconds)) + 1) % REFRESH_OPTIONS.length]}s）`
+      children: t('menu.interval', cfg.refreshSeconds, REFRESH_OPTIONS[(REFRESH_OPTIONS.indexOf(Number(cfg.refreshSeconds)) + 1) % REFRESH_OPTIONS.length])
     }, 'interval')
   )
   menu.push(
@@ -655,7 +951,7 @@ function UsageChip({ ctx }) {
       onSelect: () => {
         void refreshFresh()
       },
-      children: '立即刷新'
+      children: t('menu.refreshNow')
     }, 'refresh')
   )
   if (isWeb) {
@@ -664,36 +960,36 @@ function UsageChip({ ctx }) {
         onSelect: () => {
           if (openProviderLogin(activeMeta.label, loginUrl)) {
             startLoginWatch(ctx, qc, data?.provider || cfg.provider)
-            host.notify({ kind: 'info', message: `已打开 ${activeMeta.label} 登录页，登录后自动检测 Token` })
+            host.notify({ kind: 'info', message: tr('notify.loginOpened', activeMeta.label) })
           }
         },
-        children: `打开 ${activeMeta.label} 登录页 / 更新 Token`
+        children: t('menu.openLogin', activeMeta.label)
       }, 'login')
     )
     menu.push(
       jsx(DropdownMenuItem, {
         onSelect: () => manualReadToken(ctx, qc, data?.provider || cfg.provider),
-        children: '读取页面 Token（已登录）'
+        children: t('menu.readPageToken')
       }, 'read-token')
     )
   } else {
     const credLabel =
       activeMeta.auth === 'oauth'
-        ? 'Hermes 登录（Nous Portal）'
+        ? t('menu.credOauth')
         : activeMeta.auth === 'admin'
-          ? `Admin Key（${activeMeta.env || '—'}）`
-          : `API Key（${activeMeta.env || '—'}）`
+          ? t('menu.credAdmin', activeMeta.env || '—')
+          : t('menu.credApiKey', activeMeta.env || '—')
     menu.push(
       jsx(DropdownMenuItem, {
         onSelect: e => e.preventDefault(),
-        children: jsx('span', { style: MUTED, children: `${activeMeta.label} 使用 ${credLabel}` })
+        children: jsx('span', { style: MUTED, children: t('menu.credUsing', activeMeta.label, credLabel) })
       }, 'api-key')
     )
   }
   menu.push(
     jsx(DropdownMenuItem, {
       onSelect: () => host.navigate(ROUTE),
-      children: '打开详情页'
+      children: t('menu.openDetail')
     }, 'page')
   )
 
@@ -714,6 +1010,7 @@ function UsageChip({ ctx }) {
 // -- detail page -------------------------------------------------------------------
 
 function ProviderButtons({ ctx, data, cfg }) {
+  const t = usePluginI18n(ID)
   const providers = providersOf(data)
   const active = data?.provider || cfg.provider
   return jsx('div', {
@@ -725,7 +1022,7 @@ function ProviderButtons({ ctx, data, cfg }) {
           type: 'button',
           style: p.id === active ? ACTIVE_BTN_STYLE : BTN_STYLE,
           onClick: () => updateConfig(ctx, { provider: p.id }),
-          children: p.configured === false ? `${p.label}（未配置）` : p.label
+          children: p.configured === false ? t('providers.notConfigured', p.label) : p.label
         },
         p.id
       )
@@ -734,9 +1031,10 @@ function ProviderButtons({ ctx, data, cfg }) {
 }
 
 function ModelButtons({ ctx, data, cfg }) {
+  const t = usePluginI18n(ID)
   const models = Array.isArray(data?.models) ? data.models : []
   const active = data?.model || cfg.model || ''
-  if (models.length === 0) return jsx('span', { style: TERTIARY, children: '该服务商无分模型用量' })
+  if (models.length === 0) return jsx('span', { style: TERTIARY, children: t('models.nonePerModel') })
   if (models.length <= 1 && !cfg.model) {
     return jsx('span', { style: TERTIARY, children: active || '—' })
   }
@@ -776,8 +1074,9 @@ function IntervalButtons({ ctx, cfg }) {
 }
 
 function DailyBars({ last7, currency }) {
+  const t = usePluginI18n(ID)
   const days = Array.isArray(last7?.days) ? last7.days : []
-  if (days.length === 0) return jsx('div', { style: MUTED, children: '暂无数据' })
+  if (days.length === 0) return jsx('div', { style: MUTED, children: t('common.noData') })
   // Cost-only providers (OpenAI / Anthropic / OpenRouter) have tokens=0; chart by cost.
   const metric = d => {
     const tok = Number(d.tokens) || 0
@@ -814,6 +1113,7 @@ function DailyBars({ last7, currency }) {
 }
 
 function TokenPanel({ ctx, qc, data, cfg }) {
+  const t = usePluginI18n(ID)
   const [manual, setManual] = useState('')
   const [saving, setSaving] = useState(false)
   const providerId = data?.provider || cfg.provider
@@ -831,13 +1131,13 @@ function TokenPanel({ ctx, qc, data, cfg }) {
       try {
         const res = await postToken(ctx, qc, providerId, value)
         if (res.ok) {
-          host.notify({ kind: 'success', message: `${meta.label} Token 已保存并验证通过` })
+          host.notify({ kind: 'success', message: tr('notify.tokenSaved', meta.label) })
           setManual('')
         } else {
-          host.notify({ kind: 'error', message: `Token 校验失败: ${res.error}` })
+          host.notify({ kind: 'error', message: tr('notify.tokenInvalid', res.error) })
         }
       } catch (err) {
-        host.notifyError(err, '保存 Token 失败')
+        host.notifyError(err, tr('notify.saveFailed'))
       } finally {
         setSaving(false)
       }
@@ -849,20 +1149,20 @@ function TokenPanel({ ctx, qc, data, cfg }) {
     const isAdmin = meta.auth === 'admin'
     const envName = meta.env || ''
     const present = !!(token && token.present)
-    const kindLabel = isOauth ? '账号' : isAdmin ? 'Admin Key' : 'API Key'
+    const kindLabel = isOauth ? t('token.kindAccount') : isAdmin ? 'Admin Key' : 'API Key'
     const statusText = isOauth
       ? present
-        ? '已登录（Hermes OAuth）'
-        : '未登录'
+        ? t('token.loggedIn')
+        : t('token.notLoggedIn')
       : present
-        ? '已配置（Hermes secret scope）'
-        : '未配置'
-    const extra = meta.id === 'openrouter' ? ' 另可配置 OPENROUTER_MANAGEMENT_KEY 获取账户余额与分日/分模型明细。' : ''
+        ? t('token.configured')
+        : t('token.notConfigured')
+    const extra = meta.id === 'openrouter' ? t('token.orExtra') : ''
     const hint = isOauth
-      ? '使用 Hermes 自带的 Nous Portal 登录（hermes login / /login）；凭据由 Hermes 管理，插件不读取也不保存。'
+      ? t('token.hintOauth')
       : present
-        ? `该服务商使用 ${envName || kindLabel} 查询用量/余额，无需登录。${extra}`
-        : `在 Hermes 的 .env 中配置 ${envName}${meta.id === 'openrouter' ? '（或 OPENROUTER_MANAGEMENT_KEY）' : ''} 后重启 gateway。`
+        ? t('token.hintConfigured', envName || kindLabel, extra)
+        : t('token.hintMissing', envName, meta.id === 'openrouter' ? t('token.orKey') : '')
     return jsxs('div', { style: { ...CARD_STYLE, display: 'flex', flexDirection: 'column', gap: '8px' }, children: [
       jsxs('div', { style: { display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }, children: [
         jsx('span', { style: TERTIARY, children: `${meta.label} ${kindLabel}` }, 'k'),
@@ -885,10 +1185,16 @@ function TokenPanel({ ctx, qc, data, cfg }) {
 
   return jsxs('div', { style: { ...CARD_STYLE, display: 'flex', flexDirection: 'column', gap: '8px' }, children: [
     jsxs('div', { style: { display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }, children: [
-      jsx('span', { style: TERTIARY, children: `${meta.label} Token` }, 'k'),
+      jsx('span', { style: TERTIARY, children: t('token.label', meta.label) }, 'k'),
       jsx('span', {
         style: tokenBad ? { color: 'var(--ui-accent)' } : SECONDARY,
-        children: tokenBad ? '无效 / 已过期' : token && token.valid ? '有效' : token && token.present ? '未校验' : '未设置'
+        children: tokenBad
+          ? t('token.statusInvalid')
+          : token && token.valid
+            ? t('token.statusValid')
+            : token && token.present
+              ? t('token.statusUnverified')
+              : t('token.statusUnset')
       }, 'status')
     ] }, 'row'),
     jsxs('div', { style: { display: 'flex', gap: '8px', flexWrap: 'wrap' }, children: [
@@ -900,33 +1206,34 @@ function TokenPanel({ ctx, qc, data, cfg }) {
             startLoginWatch(ctx, qc, providerId)
             host.notify({
               kind: 'info',
-              message: `已在当前会话右侧预览打开 ${meta.label} 登录页；切回对话标签页登录，插件会自动检测 Token`
+              message: tr('notify.pageOpenedRight', meta.label)
             })
           }
         },
-        children: `打开 ${meta.label} 登录页（当前会话右侧预览）`
+        children: t('token.openLoginBtn', meta.label)
       }, 'login'),
-      jsx('button', { type: 'button', style: BTN_STYLE, onClick: () => manualReadToken(ctx, qc, providerId), children: '读取页面 Token' }, 'read')
+      jsx('button', { type: 'button', style: BTN_STYLE, onClick: () => manualReadToken(ctx, qc, providerId), children: t('token.readPageToken') }, 'read')
     ] }, 'actions'),
     jsxs('div', { style: { display: 'flex', gap: '8px', flexWrap: 'wrap', alignItems: 'center' }, children: [
       jsx('input', {
         type: 'password',
         style: inputStyle,
-        placeholder: '或手动粘贴 Token…',
+        placeholder: t('token.pastePlaceholder'),
         value: manual,
         onChange: e => setManual(e.target.value)
       }, 'input'),
-      jsx('button', { type: 'button', style: BTN_STYLE, disabled: saving || !manual.trim(), onClick: saveManual, children: saving ? '校验中…' : '保存 Token' }, 'save')
+      jsx('button', { type: 'button', style: BTN_STYLE, disabled: saving || !manual.trim(), onClick: saveManual, children: saving ? t('token.validating') : t('token.save') }, 'save')
     ] }, 'manual'),
     jsx('div', {
       style: { ...TERTIARY, fontSize: '11px', lineHeight: 1.6 },
-      children: `在内置预览浏览器打开 ${loginUrl || meta.login_url || ''} 并登录，插件会自动读取页面里的登录凭据并交给后端校验、保存到缓存文件。无需外部 CDP；首次读取会弹出该站点的脚本授权确认，允许一次即可。`
+      children: t('token.loginHint', loginUrl || meta.login_url || '')
     }, 'hint'),
-    data?.errors?.usage ? jsx('div', { style: { ...TERTIARY, fontSize: '11px' }, children: `用量接口: ${data.errors.usage}` }, 'err') : null
+    data?.errors?.usage ? jsx('div', { style: { ...TERTIARY, fontSize: '11px' }, children: t('token.usageApiError', errText(t, data.errors.usage)) }, 'err') : null
   ] })
 }
 
 function LlmPage({ ctx }) {
+  const t = usePluginI18n(ID)
   const cfg = useConfig()
   const qc = useQueryClient()
   const { data, failed } = useSummary(ctx, cfg.provider, cfg.model, cfg.refreshSeconds)
@@ -942,7 +1249,7 @@ function LlmPage({ ctx }) {
   const today = data?.today || null
   const last7 = data?.last7 || null
   const balance = data?.balance || null
-  const bv = balanceView(balance)
+  const bv = balanceView(balance, t)
   const cur = data?.currency || currencyOf(balance)
   const todayView = usageParts(today, cur)
   const last7View = usageParts(last7, cur)
@@ -968,52 +1275,52 @@ function LlmPage({ ctx }) {
       jsxs('div', {
         style: { display: 'flex', alignItems: 'center', gap: '10px', flexWrap: 'wrap' },
         children: [
-          jsx('h2', { style: { fontSize: '16px', fontWeight: 600, margin: 0 }, children: `${meta.label} 用量` }, 'title'),
-          jsx('span', { style: { ...TERTIARY, fontSize: '11px' }, children: data?.updated_at ? `更新于 ${fmtUpdated(data.updated_at)}` : '' }, 'upd'),
+          jsx('h2', { style: { fontSize: '16px', fontWeight: 600, margin: 0 }, children: t('page.title', meta.label) }, 'title'),
+          jsx('span', { style: { ...TERTIARY, fontSize: '11px' }, children: data?.updated_at ? t('page.updated', fmtUpdated(data.updated_at)) : '' }, 'upd'),
           jsx('span', { style: { flex: '1 1 auto' } }, 'spacer'),
-          jsx('button', { type: 'button', style: BTN_STYLE, onClick: onRefresh, disabled: busy, children: busy ? '刷新中…' : '立即刷新' }, 'refresh')
+          jsx('button', { type: 'button', style: BTN_STYLE, onClick: onRefresh, disabled: busy, children: busy ? t('page.refreshing') : t('page.refresh') }, 'refresh')
         ]
       }, 'header'),
 
       failed
-        ? jsx('div', { style: { ...CARD_STYLE, color: 'var(--ui-accent)' }, children: '后端不可用：确认 llm-usage 插件已在 plugins.enabled 中并已加载。' }, 'failed')
+        ? jsx('div', { style: { ...CARD_STYLE, color: 'var(--ui-accent)' }, children: t('common.backendDown') }, 'failed')
         : null,
 
       jsxs('div', { style: { ...CARD_STYLE, display: 'flex', alignItems: 'center', gap: '10px', flexWrap: 'wrap' }, children: [
-        jsx('span', { style: TERTIARY, children: '服务商' }, 'k'),
+        jsx('span', { style: TERTIARY, children: t('page.provider') }, 'k'),
         jsx(ProviderButtons, { ctx, data, cfg }, 'btns')
       ] }, 'providers'),
 
       jsxs('div', { style: { ...CARD_STYLE, display: 'flex', alignItems: 'center', gap: '10px', flexWrap: 'wrap' }, children: [
-        jsx('span', { style: TERTIARY, children: '模型' }, 'k'),
+        jsx('span', { style: TERTIARY, children: t('page.model') }, 'k'),
         jsx(ModelButtons, { ctx, data, cfg }, 'btns')
       ] }, 'models'),
 
       jsxs('div', { style: { display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(200px, 1fr))', gap: '12px' }, children: [
         jsxs('div', { style: CARD_STYLE, children: [
-          jsx('div', { style: { ...TERTIARY, fontSize: '11px', marginBottom: '6px' }, children: '余额' }, 't'),
+          jsx('div', { style: { ...TERTIARY, fontSize: '11px', marginBottom: '6px' }, children: t('page.balance') }, 't'),
           jsx('div', { style: { fontSize: '22px', fontWeight: 600, fontVariantNumeric: 'tabular-nums' }, children: bv.main }, 'v'),
-          jsx('div', { style: { ...TERTIARY, fontSize: '11px', marginTop: '6px' }, children: bv.main !== '—' ? (bv.detail || '—') : ((data?.errors && data.errors.balance) || '—') }, 'd')
+          jsx('div', { style: { ...TERTIARY, fontSize: '11px', marginTop: '6px' }, children: bv.main !== '—' ? (bv.detail || '—') : (data?.errors && data.errors.balance ? errText(t, data.errors.balance) : '—') }, 'd')
         ] }, 'bal'),
         jsxs('div', { style: CARD_STYLE, children: [
-          jsx('div', { style: { ...TERTIARY, fontSize: '11px', marginBottom: '6px' }, children: '今日' }, 't'),
+          jsx('div', { style: { ...TERTIARY, fontSize: '11px', marginBottom: '6px' }, children: t('page.today') }, 't'),
           jsx('div', { style: { fontSize: '22px', fontWeight: 600, fontVariantNumeric: 'tabular-nums' }, children: todayView.main }, 'v'),
           jsx('div', { style: { ...TERTIARY, fontSize: '11px', marginTop: '6px' }, children: todayView.sub || '—' }, 'd')
         ] }, 'today'),
         jsxs('div', { style: CARD_STYLE, children: [
-          jsx('div', { style: { ...TERTIARY, fontSize: '11px', marginBottom: '6px' }, children: '近7日' }, 't'),
+          jsx('div', { style: { ...TERTIARY, fontSize: '11px', marginBottom: '6px' }, children: t('page.last7') }, 't'),
           jsx('div', { style: { fontSize: '22px', fontWeight: 600, fontVariantNumeric: 'tabular-nums' }, children: last7View.main }, 'v'),
           jsx('div', { style: { ...TERTIARY, fontSize: '11px', marginTop: '6px' }, children: last7 ? `${last7.start} ~ ${last7.end}${last7View.sub ? ` · ${last7View.sub}` : ''}` : '—' }, 'd')
         ] }, 'last7')
       ] }, 'cards'),
 
       jsxs('div', { style: CARD_STYLE, children: [
-        jsx('div', { style: { ...TERTIARY, fontSize: '11px', marginBottom: '8px' }, children: '近7日每日用量' }, 't'),
+        jsx('div', { style: { ...TERTIARY, fontSize: '11px', marginBottom: '8px' }, children: t('page.dailyTitle') }, 't'),
         jsx(DailyBars, { last7, currency: cur }, 'bars')
       ] }, 'daily'),
 
       jsxs('div', { style: { ...CARD_STYLE, display: 'flex', alignItems: 'center', gap: '10px', flexWrap: 'wrap' }, children: [
-        jsx('span', { style: TERTIARY, children: '刷新间隔' }, 'k'),
+        jsx('span', { style: TERTIARY, children: t('page.interval') }, 'k'),
         jsx(IntervalButtons, { ctx, cfg }, 'btns')
       ] }, 'interval'),
 
@@ -1025,6 +1332,7 @@ function LlmPage({ ctx }) {
 // -- settings page ------------------------------------------------------------------
 
 function LlmSettings({ ctx }) {
+  const t = usePluginI18n(ID)
   const cfg = useConfig()
   const { data } = useSummary(ctx, cfg.provider, cfg.model, cfg.refreshSeconds)
   const providers = providersOf(data)
@@ -1044,41 +1352,41 @@ function LlmSettings({ ctx }) {
     style: { padding: '16px', display: 'flex', flexDirection: 'column', gap: '18px', maxWidth: '520px' },
     children: [
       jsxs('div', { children: [
-        jsx('div', { style: labelStyle, children: '默认服务商' }, 'l'),
+        jsx('div', { style: labelStyle, children: t('settings.defaultProvider') }, 'l'),
         jsx('select', {
           style: selectStyle,
           value: cfg.provider,
           onChange: e => updateConfig(ctx, { provider: e.target.value }),
-          children: providers.map(p => jsx('option', { value: p.id, children: p.configured === false ? `${p.label}（未配置凭据）` : p.label }, p.id))
+          children: providers.map(p => jsx('option', { value: p.id, children: p.configured === false ? t('providers.notConfiguredCred', p.label) : p.label }, p.id))
         }, 's')
       ] }, 'provider'),
       jsxs('div', { children: [
-        jsx('div', { style: labelStyle, children: '展示模型' }, 'l'),
+        jsx('div', { style: labelStyle, children: t('settings.displayModel') }, 'l'),
         jsx('select', {
           style: selectStyle,
           value: cfg.model,
           onChange: e => updateConfig(ctx, { model: e.target.value }),
           children: [
-            jsx('option', { value: '', children: models.length ? '自动（近7日用量最高）' : '自动' }, 'auto'),
+            jsx('option', { value: '', children: models.length ? t('settings.autoHighest') : t('settings.auto') }, 'auto'),
             ...models.map(m => jsx('option', { value: m, children: m }, m))
           ]
         }, 's')
       ] }, 'model'),
       jsxs('div', { children: [
-        jsx('div', { style: labelStyle, children: '刷新频率' }, 'l'),
+        jsx('div', { style: labelStyle, children: t('settings.refreshRate') }, 'l'),
         jsx('select', {
           style: selectStyle,
           value: String(cfg.refreshSeconds),
           onChange: e => updateConfig(ctx, { refreshSeconds: Number(e.target.value) }),
           children: [
-            jsx('option', { value: '30', children: '30 秒' }, '30'),
-            jsx('option', { value: '60', children: '1 分钟（默认）' }, '60'),
-            jsx('option', { value: '120', children: '2 分钟' }, '120'),
-            jsx('option', { value: '300', children: '5 分钟' }, '300')
+            jsx('option', { value: '30', children: t('settings.sec30') }, '30'),
+            jsx('option', { value: '60', children: t('settings.min1') }, '60'),
+            jsx('option', { value: '120', children: t('settings.min2') }, '120'),
+            jsx('option', { value: '300', children: t('settings.min5') }, '300')
           ]
         }, 's')
       ] }, 'interval'),
-      jsx('div', { style: { ...TERTIARY, fontSize: '11px', lineHeight: 1.6 }, children: 'Token 更新 / 登录：回到聊天视图，点状态栏 LLM Usage 条目 →「打开登录页 / 更新 Token」。也可在详情页手动粘贴 Token。' }, 'hint')
+      jsx('div', { style: { ...TERTIARY, fontSize: '11px', lineHeight: 1.6 }, children: t('settings.hint') }, 'hint')
     ]
   })
 }
@@ -1090,6 +1398,14 @@ export default {
   name: 'LLM Usage',
   capabilities: ['preview.executeJavaScript'],
   register(ctx) {
+    pluginCtx = ctx
+    // Register our own locale bundles (en + zh; other app locales fall back to en).
+    try {
+      ctx.i18n.register(MESSAGES)
+    } catch {
+      // older builds without plugin i18n: `tr()`/`t()` fall back to the en bundle
+    }
+
     // Load persisted config once per plugin load.
     try {
       const saved = ctx.storage.get(STORAGE_KEY, null)
@@ -1115,7 +1431,7 @@ export default {
     ctx.register({
       id: 'nav',
       area: SIDEBAR_NAV_AREA,
-      data: { path: ROUTE, label: '模型用量', codicon: 'graph' }
+      data: { path: ROUTE, label: tr('nav.label'), codicon: 'graph' }
     })
 
     ctx.register({
@@ -1123,7 +1439,7 @@ export default {
       area: PALETTE_AREA,
       data: {
         id: 'llm-usage.open',
-        label: 'LLM Usage: 打开用量详情',
+        label: tr('palette.open'),
         keywords: ['llm', 'usage', 'balance', '用量', '余额', 'deepseek', 'longcat', 'bigmodel', 'mimo', 'nous', 'openrouter', 'moonshot', 'kimi', 'siliconflow', 'openai', 'anthropic', 'claude'],
         run: () => host.navigate(ROUTE)
       }
@@ -1134,7 +1450,7 @@ export default {
       area: PALETTE_AREA,
       data: {
         id: 'llm-usage.refresh',
-        label: 'LLM Usage: 立即刷新',
+        label: tr('palette.refresh'),
         keywords: ['llm', 'usage', 'refresh', '刷新'],
         run: () => {
           try {
@@ -1154,7 +1470,7 @@ export default {
       area: PALETTE_AREA,
       data: {
         id: 'llm-usage.login',
-        label: 'LLM Usage: 打开当前服务商登录页',
+        label: tr('palette.login'),
         keywords: ['llm', 'usage', 'login', 'token', '登录'],
         run: () => {
           const cur = configStore.get()

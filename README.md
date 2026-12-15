@@ -1,112 +1,120 @@
 # hermes-llm-usage
 
-Hermes Desktop 插件（id: `llm-usage`）：在状态栏显示多家 **LLM 服务商** 的用量（当日 / 近 7 日）与余额，服务商 / 模型一键切换，刷新间隔可配；Web Token 通过 Hermes 内置预览浏览器登录更新，**不依赖外部 CDP**。
+[English](README.md) | [简体中文](README.zh-CN.md)
 
-> 要求：Hermes Agent `>= 1.0.4`（网关 + 桌面端均需支持插件 SDK 的 `statusBar` /
-> `preview.executeJavaScript` 能力）。本仓库不含任何个人路径、账号或凭据。
+Hermes Desktop plugin (`id: llm-usage`) that shows **LLM provider usage and balance** in the
+status bar — today / last 7 days, one-click provider and model switching, configurable refresh
+interval. Web tokens are updated by signing in inside Hermes' own preview browser
+(`ctx.preview.executeJavaScript`); no external CDP, no browser profile reads, no telemetry.
+
+> Requirements: Hermes Agent `>= 1.0.4` (gateway + desktop with the plugin SDK's `statusBar`,
+> `routes`, `preview.executeJavaScript` and `i18n` surfaces). The UI ships English and
+> Simplified Chinese strings; other app locales fall back to English.
 
 ![detail page](docs/screenshot.png)
 
-## 支持的服务商
+## Supported providers
 
-| 服务商 | 鉴权 | 用量口径 | 余额口径 | 限制 |
+| Provider | Credential | Usage | Balance | Limits |
 |---|---|---|---|---|
-| **DeepSeek** | 平台 Web Token（`~/.cache/ds-web-token`） | 按模型：金额 + tokens + 请求数（官方计费口径） | `DEEPSEEK_API_KEY` → `api.deepseek.com/user/balance`（充值/赠送分项） | 模型取决于账户实际用量记录 |
-| **LongCat** | `passport_token_key` Cookie（`~/.cache/longcat-passport-token`） | 账号级 tokens（近 7 日，**无分模型**） | token 资源包剩余 / 总额 / 到期 | — |
-| **BigModel（智谱）** | 控制台 `bigmodel_token`（`~/.cache/z-web-token`） | 按模型 tokens + 调用次数 | 资源包剩余 tokens（无现金余额接口） | 用量接口 `/api/monitor/usage/*` 仅 Coding Plan 账号可用 |
-| **MiMo（小米）** | `XIAOMI_API_KEY` | 按模型：金额 + tokens + 请求数（官方 OpenAPI） | `api.xiaomimimo.com/v1/platform/balance` | 官方仅保留近期调用记录，无调用即显示 0 |
-| **Nous Portal（Hermes 平台）** | 复用 Hermes 自己的 Nous OAuth 登录（`hermes login`），插件不保存令牌 | 无分日用量（Portal 账户接口只有额度快照） | `/api/oauth/account` 的 `paid_service_access`（USD：总可用 / 订阅 / 充值） | 需 Hermes 已登录 Nous Portal 账号（匿名/免费层不可用） |
-| **OpenRouter** | `OPENROUTER_API_KEY`；可选 `OPENROUTER_MANAGEMENT_KEY` | 管理密钥：`/api/v1/activity` 分日分模型（USD 花费 + tokens + 请求数）；普通 key：`/api/v1/key` 的今日花费 | 管理密钥 `/api/v1/credits`（剩余 = 充值 - 已用）；普通 key 退回 `/api/v1/key` 的 `limit_remaining` | 普通 key 只能拿到今日花费，没有分日/模型明细 |
-| **Moonshot / Kimi** | `MOONSHOT_API_KEY` | — | `/v1/users/me/balance`（`.cn`=CNY / `.ai`=USD；现金 + 代金券） | 无公开分日用量接口 |
-| **SiliconFlow** | `SILICONFLOW_API_KEY` | — | `/v1/user/info`（`.cn`=CNY / `.com`=USD；充值 + 赠送） | 无公开分日用量接口 |
-| **OpenAI** | `OPENAI_ADMIN_KEY`（Admin Key，`sk-admin-…`） | `/v1/organization/costs` 按日 USD 花费（无 tokens） | —（无预付余额接口） | 需组织 Admin Key |
-| **Anthropic** | `ANTHROPIC_ADMIN_KEY`（`sk-ant-admin-…`） | `/v1/organizations/cost_report` 按日 USD 花费（`amount` 为美分） | —（无预付余额接口） | 需组织 Admin Key |
+| **DeepSeek** | Platform web token (`~/.cache/ds-web-token`) | per model: cost + tokens + requests (billing basis) | `DEEPSEEK_API_KEY` → `api.deepseek.com/user/balance` (topped-up / granted) | Model list reflects the account's usage records |
+| **LongCat** | `passport_token_key` cookie (`~/.cache/longcat-passport-token`) | account-level tokens, last 7 days (**no per-model split**) | token packs: remaining / total / expiry | — |
+| **BigModel (Zhipu)** | console `bigmodel_token` (`~/.cache/z-web-token`) | per model: tokens + calls | resource packs: remaining tokens (no cash-balance API) | usage endpoint `/api/monitor/usage/*` requires a Coding Plan account |
+| **MiMo (Xiaomi)** | `XIAOMI_API_KEY` | per model: cost + tokens + requests (official OpenAPI) | `api.xiaomimimo.com/v1/platform/balance` | official API only keeps recent usage; shows 0 when there is none |
+| **Nous Portal (Hermes platform)** | reuses Hermes' own Nous OAuth sign-in (`hermes login`); the plugin never stores the token | — (the account API only exposes credit snapshots) | `paid_service_access` from `/api/oauth/account` (USD: total usable / subscription / purchased) | requires a signed-in Nous Portal account (anonymous/free tier not usable) |
+| **OpenRouter** | `OPENROUTER_API_KEY`; optional `OPENROUTER_MANAGEMENT_KEY` | management key: `/api/v1/activity` per-day per-model (USD + tokens + requests); plain key: `usage_daily` from `/api/v1/key` | management key `/api/v1/credits` (remaining = credits − usage); plain key falls back to `/api/v1/key` `limit_remaining` | a plain key only exposes today's cost, no per-day/per-model detail |
+| **Moonshot / Kimi** | `MOONSHOT_API_KEY` | — | `/v1/users/me/balance` (`.cn`=CNY / `.ai`=USD, picked automatically) | no public per-day usage API |
+| **SiliconFlow** | `SILICONFLOW_API_KEY` | — | `/v1/user/info` (`.cn`=CNY / `.com`=USD, picked automatically) | no public per-day usage API |
+| **OpenAI** | `OPENAI_ADMIN_KEY` (Admin Key, `sk-admin-…`) | `/v1/organization/costs` per-day USD cost (no tokens) | — (no prepaid balance API) | needs an organization Admin Key |
+| **Anthropic** | `ANTHROPIC_ADMIN_KEY` (`sk-ant-admin-…`) | `/v1/organizations/cost_report` per-day USD cost (`amount` is in cents) | — (no prepaid balance API) | needs an organization Admin Key |
 
-## 功能
+## Features
 
-| 位置 | 内容 |
+| Surface | What you get |
 |---|---|
-| 状态栏 chip | `<服务商> [模型] 今日 <用量> 余 <余额>`，悬停显示完整摘要（今日 / 近 7 日 / 余额） |
-| chip 菜单 | 今日 / 近 7 日 / 余额摘要、**服务商一键切换**、模型切换（`✓` 当前）、刷新间隔循环（30/60/120/300s）、立即刷新、打开当前服务商登录页、读取页面 Token、打开详情页 |
-| 详情页 `/llm-usage` | 服务商按钮、模型按钮、余额 / 今日 / 近 7 日卡片、近 7 日每日用量条形图、刷新间隔、Token 状态 + 登录 / 读取 / 手动粘贴 |
-| 设置页 | Settings → Plugins → LLM Usage：默认服务商、默认模型、刷新频率（默认 60s） |
-| 后端 `plugin_api.py` | `GET /summary?provider=&model=&fresh=1`、`GET /token?provider=&fresh=1`、`POST /token {provider, token}` |
+| Status-bar chip | `<provider> [model] Today <usage> Left <balance>`; hover for the full summary (today / 7 days / balance) |
+| Chip menu | Today / Last 7 days / Balance rows, **one-click provider switch**, model switch (`✓` current), refresh interval cycle (30/60/120/300 s), refresh now, open current provider login page, read page token, open details page |
+| Details page `/llm-usage` | provider buttons, model buttons, balance / today / 7-day cards, 7-day daily bar chart, refresh interval, token status + login / read / manual paste |
+| Settings page | Settings → Plugins → LLM Usage: default provider, displayed model, refresh rate (default 60 s) |
+| Backend `plugin_api.py` | `GET /summary?provider=&model=&fresh=1`, `GET /token?provider=&fresh=1`, `POST /token {provider, token}` |
 
-## 安装
+## Install
 
-### 一键安装链接（Hermes Desktop）
+### One-click install link (Hermes Desktop)
 
 ```html
 <a href="hermes://plugin/install?repo=ydcool/hermes-llm-usage&enable=1">Install in Hermes</a>
 ```
 
-### 手动安装（WSL / 远程网关 + 桌面 app）
+### Manual install (WSL / remote gateway + desktop app)
 
 ```bash
-# 1) agent 半：网关所在的 WSL / Linux 主机
+# 1) agent half: on the WSL / Linux host that runs the gateway
 git clone https://github.com/ydcool/hermes-llm-usage.git ~/.hermes/plugins/llm-usage
 hermes plugins enable llm-usage
 
-# 2) desktop 半：桌面 app 所在机器的 plugins 目录（默认 %LOCALAPPDATA%\hermes\desktop-plugins\）
-#    新建 llm-usage\plugin.js，内容为仓库里的 desktop/plugin.js
+# 2) desktop half: the desktop app copies it itself for a unified package; for a hand-installed
+#    desktop-only copy put desktop/plugin.js under the desktop plugins dir (<id>/plugin.js)
 ```
 
-desktop 半保存后几秒内热加载；如果没有出现，`⌘K` → **Reload desktop plugins**。
-> 从 WSL 写 Windows 侧 `desktop-plugins/` 时 fs watch 可能收不到事件：删除并重建
-> `llm-usage` 文件夹（等 5s 轮询）或手动 Reload，即可加载。
+The desktop half hot-reloads within seconds of saving; if it does not show up, press `⌘K` →
+**Reload desktop plugins**. Editing backend code (`plugin_api.py`) requires restarting the
+dashboard/gateway process that hosts the plugin API.
 
-## 配置
+## Configuration
 
-### API Key（secret，不落盘到本仓库）
+### API keys (declared in `plugin.yaml` → `optional_env`, `secret: true`)
 
-均通过 Hermes 的 `agent.secret_scope.get_secret` 读取（`~/.hermes/.env` 或进程环境）：
+All read through Hermes' secret scope (`agent.secret_scope.get_secret`, falling back to the process
+environment):
 
-- **DEEPSEEK_API_KEY** — DeepSeek 余额；未配置时只影响余额一栏。
-- **XIAOMI_API_KEY** — MiMo 的用量与余额（未配置则 MiMo 两项都不可用）。
-- **OPENROUTER_API_KEY** — OpenRouter 今日花费与密钥限额。
-- **OPENROUTER_MANAGEMENT_KEY**（可选）— OpenRouter 账户余额（`/credits`）与分日/分模型明细（`/activity`）。
-- **MOONSHOT_API_KEY** — Moonshot / Kimi 余额（`.cn` 与 `.ai` 的 key 互不通用，自动择一）。
-- **SILICONFLOW_API_KEY** — SiliconFlow 余额（`.cn` / `.com` 自动择一）。
-- **OPENAI_ADMIN_KEY** — OpenAI 组织按日花费（Admin Key）。
-- **ANTHROPIC_ADMIN_KEY** — Anthropic 组织按日花费（Admin Key）。
+- **DEEPSEEK_API_KEY** — DeepSeek balance; without it only the balance cell is empty.
+- **XIAOMI_API_KEY** — MiMo usage and balance.
+- **OPENROUTER_API_KEY** — OpenRouter today's cost and key limit.
+- **OPENROUTER_MANAGEMENT_KEY** (optional) — OpenRouter account credits (`/credits`) and
+  per-day / per-model activity (`/activity`).
+- **MOONSHOT_API_KEY** — Moonshot / Kimi balance (`.cn` and `.ai` keys are not interchangeable; the
+  plugin tries `.cn` first, then `.ai`).
+- **SILICONFLOW_API_KEY** — SiliconFlow balance (`.cn` / `.com` picked automatically).
+- **OPENAI_ADMIN_KEY** — OpenAI organization per-day cost (Admin Key).
+- **ANTHROPIC_ADMIN_KEY** — Anthropic organization per-day cost (Admin Key).
 
-以上均在 `plugin.yaml` 的 `optional_env` 中声明（`secret: true`）。Nous Portal（Hermes 平台）
-不使用 API Key：直接复用 Hermes 自身的 Nous 登录（`hermes login` / `/login`），插件不读取、
-不保存其令牌。
+Nous Portal (Hermes platform) does not use an API key: the plugin reuses Hermes' own Nous sign-in
+(`hermes login` / `/login`) and never reads or stores its token.
 
-### Web Token（DeepSeek / LongCat / BigModel）
+### Web tokens (DeepSeek / LongCat / BigModel)
 
-由插件在 Hermes 内更新：
+1. Open the chip menu → "Open `<provider>` login page / update token" (or the details page button).
+2. The plugin opens the provider console in the app's built-in preview browser
+   (`persist:hermes-preview` partition, so the login persists).
+3. Sign in.
+4. The plugin reads the page credential via the declared `preview.executeJavaScript` capability
+   (the first read asks for a per-origin script permission — allow once): DeepSeek reads
+   `localStorage.userToken`, BigModel reads cookie `bigmodel_token`, LongCat reads cookie
+   `passport_token_key`. It POSTs the token to the backend, which validates it and saves it with
+   mode `0600` to a cache file.
+5. If the page credential is an HttpOnly cookie the script cannot read, use "paste a token
+   manually" on the details page.
 
-1. 点击状态栏 chip →「打开 `<服务商>` 登录页」/「更新 Token」（或在详情页点「打开登录页」）
-2. 插件用 `ctx.preview.openPreview()` 把服务商控制台开在 app 内置预览浏览器
-   （`persist:hermes-preview` 分区，登录态持久保存）
-3. 在页面里完成登录
-4. 插件以声明的 `preview.executeJavaScript` capability 读取页面凭据（首次会弹该站点的脚本
-   授权，允许一次即可）——DeepSeek 读 `localStorage.userToken`，BigModel 读 Cookie
-   `bigmodel_token`，LongCat 读 Cookie `passport_token_key`——检测到后 `POST /token` 交给
-   后端校验，通过后以 `0600` 保存到缓存文件
-5. 若页面凭据是 HttpOnly Cookie 读不到，可在详情页「手动粘贴 Token」保存
+Storage: provider / model / refresh interval live in the plugin's `ctx.storage`. Web tokens live in
+`~/.cache/{ds-web-token,longcat-passport-token,z-web-token}` and can be overridden with
+`DS_WEB_TOKEN` / `DS_WEB_TOKEN_FILE`, `LONGCAT_TOKEN` / `LONGCAT_TOKEN_FILE`,
+`Z_WEB_TOKEN` / `Z_WEB_TOKEN_FILE`.
 
-存储位置：服务商 / 模型 / 刷新间隔存于插件命名空间 `ctx.storage`；Web Token 存于
-`~/.cache/{ds-web-token,longcat-passport-token,z-web-token}`，可分别用
-`DS_WEB_TOKEN` / `DS_WEB_TOKEN_FILE`、`LONGCAT_TOKEN` / `LONGCAT_TOKEN_FILE`、
-`Z_WEB_TOKEN` / `Z_WEB_TOKEN_FILE` 覆盖。
+## Backend API contract
 
-## 后端 API 契约
-
-详情页与 chip 只依赖以下三个路由（后端返回固定 schema，空字段保留为 `null` / `[]`）：
+Three routes, fixed schema (empty fields stay `null` / `[]`):
 
 ```jsonc
 // GET /summary?provider=deepseek&model=&fresh=1
 {
   "ok": true,
-  "provider": "deepseek",            // 未知 provider 回退 deepseek
+  "provider": "deepseek",            // unknown provider falls back to deepseek
   "label": "DeepSeek", "short": "DS", "auth": "web",   // auth: "web" | "api_key" | "admin" | "oauth"
   "login_url": "https://platform.deepseek.com/usage",
   "supports_cost": true,
-  "model": "deepseek-flash", "models": ["deepseek-flash", "..."],  // 按 tokens 降序
-  "providers": [{"id": "...", "label": "...", "short": "...", "auth": "...",
+  "model": "deepseek-flash", "models": ["deepseek-flash", "..."],  // sorted by tokens desc
+  "providers": [{"id": "...", "label": "...", "short": "...", "auth": "...", "env": "...",
                  "login_url": "...", "supports_cost": true, "configured": true}],
   "balance": { "available": true, "infos": [{"currency": "CNY", "total": 0,
                  "topped_up": 0, "granted": 0}], "tokens": null },
@@ -114,87 +122,98 @@ desktop 半保存后几秒内热加载；如果没有出现，`⌘K` → **Reloa
   "today": {"date": "YYYY-MM-DD", "cost": 0.1, "tokens": 1000, "requests": 10},
   "last7": {"start": "YYYY-MM-DD", "end": "YYYY-MM-DD", "cost": 1.2,
             "tokens": 12000, "requests": 120, "days": [{"date": "...", "cost": ...}]},
-  "currency": "CNY",                 // supports_cost=false 时为 null
+  "currency": "CNY",                 // null when the provider reports no cost
   "token": {"present": true, "valid": true, "auth": "web"},
   "errors": {"usage": "token_invalid: ...", "balance": "no_api_key"},
   "updated_at": "YYYY-MM-DDTHH:MM:SS"
 }
 ```
 
-- 错误约定：凭据缺失/过期记 `token_invalid` / `no_token` / `no_api_key`；上游异常记文本。
-  前端只根据 `errors` + `token.valid` 渲染状态，不解析上游原始响应。
-- `GET /token?provider=` → `{present, valid, auth[, error]}`。
-- `POST /token {provider, token}` → `{ok[, error]}`（仅 web 类；长度 >= 16 且无换行；先校验后落盘）。
-- 后端内存缓存 25s TTL；`fresh=1` 穿透。不落盘、不打日志、不发送任何遥测。
+- Error codes: missing/expired credentials are `token_invalid` / `no_token` / `no_api_key` /
+  `no_login`; upstream failures are free text. The frontend localizes the known codes and never
+  parses upstream payloads.
+- `GET /token?provider=` → `{present, valid, auth[, error]}`.
+- `POST /token {provider, token}` → `{ok[, error]}` (web credentials only; length ≥ 16, single line;
+  validated before saving).
+- Backend in-memory cache: 25 s TTL, `fresh=1` bypasses it. Nothing is logged.
 
-## 目录结构
+## Layout
 
 ```
 hermes-llm-usage/
-├── plugin.yaml              # 插件清单（id / version / optional_env）
-├── __init__.py              # agent 半入口（本插件不注册 agent 能力）
+├── plugin.yaml              # manifest (id / version / optional_env)
+├── __init__.py              # agent-half entrypoint (registers no agent capabilities)
 ├── dashboard/
-│   ├── manifest.json        # dashboard 插件清单 {name, label, version, api}
-│   └── plugin_api.py        # FastAPI router + 4 个 provider adapter
+│   ├── manifest.json        # dashboard manifest {name, label, version, api}
+│   └── plugin_api.py        # FastAPI router + 10 provider adapters + registry
 ├── desktop/
-│   └── plugin.js            # Hermes Desktop 插件（状态栏 / 路由 / 设置页 / Token 脚本）
-├── docs/screenshot.png      # README 截图
-├── README.md
+│   └── plugin.js            # Hermes Desktop plugin (status bar / route / settings / i18n en+zh)
+├── docs/screenshot.png      # README screenshot
+├── README.md                # this file
+├── README.zh-CN.md          # Chinese README
 ├── CHANGELOG.md
-└── AGENTS.md                # 协作约定、脱敏红线、新增服务商 checklist
+└── AGENTS.md                # contributor / AI-agent conventions, i18n rules, catalog checklist
 ```
 
-## 开发
+## Development
 
 ```bash
-hermes plugins validate .                                  # 清单 / 入口 / 安全扫描 / desktop SDK 面
+hermes plugins validate .                                  # same gate catalog CI runs
 python3 -m py_compile dashboard/plugin_api.py
 cp desktop/plugin.js /tmp/chk.mjs && node --check /tmp/chk.mjs
 ```
 
-- 新增服务商：按 `AGENTS.md` 的 checklist（后端注册表 + adapter、`optional_env`、前端
-  `TOKEN_SCRIPTS`、README 矩阵与域名披露）改动，并在真实 Hermes Desktop 中验证。
-- 详情页顶部 padding 必须用 `var(--portal-page-top, 3rem)`，避免被窗口控制按钮覆盖。
-- 提交信息用中文，保留 `Model:` / `Provider:` trailer；提交前确认 `git config user.email`
-  已脱敏（`alice@users.noreply.github.com`），详见 `AGENTS.md`。
+- **i18n**: every user-visible string lives in the `MESSAGES` bundles at the top of
+  `desktop/plugin.js` (`en` + `zh`). Components read `usePluginI18n('llm-usage')`; module-level
+  helpers use `tr()`. Keep both bundles in sync; unknown locales fall back to English.
+- Adding a provider: follow the repository's contributor checklist (registry entry with `auth`/`env`, adapter,
+  `optional_env`, `FALLBACK_PROVIDERS`, README matrix + disclosure), then verify in Hermes Desktop.
+- Details-page padding must use `var(--portal-page-top, 3rem)` so the top-right control never sits
+  under the window buttons.
 
-## 故障排查
+## Troubleshooting
 
-| 现象 | 处理 |
+| Symptom | Fix |
 |---|---|
-| 状态栏没有 chip | 跑 `hermes plugins validate .` 看清单/入口是否合法；确认插件在 Settings → Plugins 中已启用 |
-| 详情页显示 Token 失效 | 点「打开登录页」重新登录后「读取页面 Token」，或「手动粘贴 Token」 |
-| LongCat 读不到 Token | Cookie 可能是 HttpOnly；用「手动粘贴 Token」 |
-| BigModel 用量为空 | `/api/monitor/usage/*` 仅 Coding Plan 账号可用；余额只取资源包 |
-| MiMo 显示 0 | 官方 OpenAPI 只统计近期调用，无调用即 0；余额看 `platform/balance` |
-| Nous Portal 显示未登录 | 先在 Hermes 里登录 Nous Portal（`hermes login` / `/login`）；插件复用该登录态 |
-| OpenRouter 只有今日花费 | 普通 API Key 无权读 `/activity` 与 `/credits`；配置 `OPENROUTER_MANAGEMENT_KEY` 后才有分日/分模型明细与账户余额 |
-| 改 backend 后接口没变化 | dashboard/gateway 进程缓存了旧插件代码；重启 `hermes-dashboard` / gateway |
-| 改了 plugin.js 不生效 | 重建插件目录或 `⌘K → Reload desktop plugins` |
+| No chip in the status bar | Run `hermes plugins validate .`; confirm the plugin is enabled under Settings → Plugins |
+| Details page says the token is invalid | Open the login page, sign in, "Read page token", or paste the token manually |
+| LongCat token not found | The cookie may be HttpOnly — use "paste a token manually" |
+| BigModel usage empty | `/api/monitor/usage/*` needs a Coding Plan account; balance only covers resource packs |
+| MiMo shows 0 | The official OpenAPI only keeps recent usage; balance comes from `platform/balance` |
+| Nous Portal shows not signed in | Sign in to Nous Portal through Hermes (`hermes login` / `/login`); the plugin only reuses that session |
+| OpenRouter shows today's cost only | A plain API key cannot read `/activity` or `/credits`; set `OPENROUTER_MANAGEMENT_KEY` |
+| Backend changes not visible | The dashboard/gateway process cached the old module; restart it |
+| `plugin.js` changes not visible | Reload desktop plugins (`⌘K` → Reload desktop plugins) or rebuild the plugin folder |
 
-## 行为披露（隐私 / 网络）
+## Privacy & network disclosure
 
-- 访问的第三方域名：
+- Third-party hosts contacted (only for the currently selected provider; no telemetry; no shell):
 
-  | 域名 | 用途 |
+  | Host | Purpose |
   |---|---|
-  | `api.deepseek.com` | DeepSeek 余额（API Key） |
-  | `platform.deepseek.com` | DeepSeek 用量（Web Token） |
-  | `longcat.chat` | LongCat 用量与资源包（Cookie） |
-  | `open.bigmodel.cn` | BigModel 用量与资源包（Web Token） |
-  | `api.xiaomimimo.com` | MiMo 用量与余额（API Key） |
-  | `portal.nousresearch.com` | Nous Portal 账户额度（复用 Hermes 自身登录态） |
-  | `openrouter.ai` | OpenRouter 余额 / 限额 / 活动（API Key / 管理密钥） |
-  | `api.moonshot.cn` / `api.moonshot.ai` | Moonshot / Kimi 余额（API Key） |
-  | `api.siliconflow.cn` / `api.siliconflow.com` | SiliconFlow 余额（API Key） |
-  | `api.openai.com` | OpenAI 组织按日花费（Admin Key） |
-  | `api.anthropic.com` | Anthropic 组织按日花费（Admin Key） |
+  | `api.deepseek.com` | DeepSeek balance (API key) |
+  | `platform.deepseek.com` | DeepSeek usage (web token) |
+  | `longcat.chat` | LongCat usage and token packs (cookie) |
+  | `open.bigmodel.cn` | BigModel usage and resource packs (web token) |
+  | `api.xiaomimimo.com` | MiMo usage and balance (API key) |
+  | `portal.nousresearch.com` | Nous Portal account credits (reuses Hermes' own sign-in) |
+  | `openrouter.ai` | OpenRouter credits / key / activity (API key / management key) |
+  | `api.moonshot.cn` / `api.moonshot.ai` | Moonshot / Kimi balance (API key) |
+  | `api.siliconflow.cn` / `api.siliconflow.com` | SiliconFlow balance (API key) |
+  | `api.openai.com` | OpenAI organization cost report (Admin key) |
+  | `api.anthropic.com` | Anthropic organization cost report (Admin key) |
 
-  只访问当前选中的服务商对应的接口；不发送任何遥测；不执行 shell 命令。
-- 凭据：API Key 经 Hermes secret scope 读取；Web Token 由用户在 Hermes 内置预览浏览器登录后，
-  经 SDK 读取页面（`localStorage` / `document.cookie`）并保存到上述缓存文件（0600）。
-- 后端内存缓存 25s TTL，避免 1 分钟轮询时重复打第三方接口。
+- Credentials: API/Admin keys come through Hermes' secret scope (`agent.secret_scope.get_secret`).
+  Web tokens are read from the preview browser page after you sign in (SDK
+  `preview.executeJavaScript`, per-origin consent) and stored in the plugin's own cache files under
+  `~/.cache/` with mode `0600`. The Nous Portal token is never read or stored by this plugin —
+  Hermes makes the Portal request through `hermes_cli.auth` public helpers and the plugin only sees
+  the account JSON.
+- Files: the plugin writes only its config in `ctx.storage` and the three token cache files above.
+  It reads no `.env`, `auth.json`, browser profile or other CLI's token store.
+- No tools, hooks, middleware, shell commands, subprocesses, background processes besides
+  React Query polling and the login watch timer, or self-updater.
 
-## 许可
+## License
 
 MIT

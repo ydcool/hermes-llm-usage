@@ -2,6 +2,16 @@
 
 本项目遵循语义化版本（`plugin.yaml` / `dashboard/manifest.json` / 本文三处同步）。
 
+## 2.2.0 — 2026-12-15
+
+- 桌面端补全 i18n：`ctx.i18n.register` 注册 en + zh 两套语言包（各 98 个键），组件用
+  `usePluginI18n('llm-usage')` 响应式渲染，非组件助手走 `tr()`；后端机器码
+  （`no_api_key` / `no_token` / `no_login` / `token_invalid`）在前端按当前语言展示；其他语言
+  回退英文；侧边栏 / 命令面板标签在注册时按活动语言取
+- 文档面向插件市场：README.md 改为英文主文档（含完整 Disclosure），新增 README.zh-CN.md；
+  plugin.yaml description 改英文
+- AGENTS.md 补充 i18n 规则与市场准入 checklist
+
 ## 2.1.0 — 2026-12-15
 
 - 服务商扩展到 10 家，新增：
