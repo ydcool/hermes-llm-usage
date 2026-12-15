@@ -1,0 +1,13 @@
+name: ds-usage
+label: DS Usage
+version: 1.0.0
+description: DeepSeek 开放平台用量（当日/近7日）与余额，显示在 Hermes Desktop 状态栏。
+author: Alice
+manifest_version: 2
+license: MIT
+tags: [desktop, usage, balance, deepseek]
+requires_hermes: ">=1.0.4"
+capabilities: []
+provides_tools: []
+provides_hooks: []
+requires_env: []
