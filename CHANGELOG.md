@@ -2,6 +2,16 @@
 
 本项目遵循语义化版本（`plugin.yaml` / `dashboard/manifest.json` / 本文三处同步）。
 
+## 2.3.1 — 2026-12-16
+
+- 修复 LongCat「读取页面 Token」一直取不到：`passport_token_key` 是 HttpOnly，
+  `document.cookie` 读不到。读取器改为在已登录的 `longcat.chat` 页面内
+  `fetch('/api/v1/user-current?includeAccountInfo=true')` 取 `data.token`，Cookie 正则仅兜底；
+  校验 `location.hostname` 防在别的预览页误读
+- 详情页 LongCat Token 区新增提示（含手动复制 `passport_token_key` 兜底说明）；
+  i18n 新增 `token.longcatHint`（en/zh）
+- 文档（README / AGENTS）同步 LongCat 鉴权说明
+
 ## 2.3.0 — 2026-12-15
 
 - 状态栏 chip 以声明式 `StatusbarItem`（`data: {id, render, toggleLabel}`）注册，右击状态栏的

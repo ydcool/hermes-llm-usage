@@ -149,6 +149,8 @@ const MESSAGES = {
       save: 'Save token',
       loginHint: url =>
         `Sign in at ${url} in the in-app preview browser; the plugin reads the page credential and the backend validates and saves it to a cache file. No external CDP needed; the first read asks for script permission on that site (allow once).`,
+      longcatHint:
+        'LongCat: the session cookie is HttpOnly, so the reader calls the console\'s own /api/v1/user-current probe inside the page and takes its token. If it still fails, copy passport_token_key from a console request\'s Cookie header (browser DevTools → Network) and paste it above.',
       usageApiError: err => `Usage API: ${err}`
     },
     page: {
@@ -276,6 +278,8 @@ const MESSAGES = {
       save: '保存 Token',
       loginHint: url =>
         `在内置预览浏览器打开 ${url} 并登录，插件会自动读取页面里的登录凭据并交给后端校验、保存到缓存文件。无需外部 CDP；首次读取会弹出该站点的脚本授权确认，允许一次即可。`,
+      longcatHint:
+        'LongCat：会话 cookie（passport_token_key）是 HttpOnly，前端读不到，所以读取器在页面内调用控制台自带的 /api/v1/user-current 探针并取其 token。若仍失败，可在浏览器 DevTools → Network 里从控制台请求的 Cookie 头复制 passport_token_key，粘贴到上方手动保存。',
       usageApiError: err => `用量接口: ${err}`
     },
     page: {
@@ -357,8 +361,12 @@ const TOKEN_SCRIPTS = {
     "(() => { try { const raw = localStorage.getItem('userToken'); if (!raw) return ''; const parsed = JSON.parse(raw); if (typeof parsed === 'string') return parsed; return (parsed && parsed.value) || ''; } catch (e) { return ''; } })()",
   bigmodel:
     "(() => { try { const m = document.cookie.match(/(?:^|;\\s*)bigmodel_token=([^;]+)/); return m ? decodeURIComponent(m[1]) : ''; } catch (e) { return ''; } })()",
+  // LongCat's session cookie (passport_token_key) is HttpOnly, so document.cookie
+  // cannot see it. The platform's own auth probe /api/v1/user-current returns a
+  // JS-readable session token (data.token) for the signed-in page; the cookie
+  // fallback stays for setups where the cookie is readable.
   longcat:
-    "(() => { try { const m = document.cookie.match(/(?:^|;\\s*)passport_token_key=([^;]+)/); if (m) return decodeURIComponent(m[1]); const keys = Object.keys(localStorage); for (const k of keys) { if (/passport|token/i.test(k)) { const v = localStorage.getItem(k) || ''; if (v.length >= 16 && v.length < 4096) { try { const j = JSON.parse(v); if (j && typeof j === 'object') { for (const vv of Object.values(j)) { if (typeof vv === 'string' && vv.length >= 16) return vv; } } else if (typeof j === 'string') return j; } catch (e) { return v; } } } } return ''; } catch (e) { return ''; } })()"
+    "(async () => { try { if (!/longcat\\.(chat|ai)$/i.test(location.hostname)) return ''; const r = await fetch('/api/v1/user-current?includeAccountInfo=true', { credentials: 'include', cache: 'no-store', headers: { 'X-Requested-With': 'XMLHttpRequest', Accept: 'application/json' } }); if (r.ok) { const j = await r.json(); const d = (j && (j.data || j.result)) || {}; for (const t of [d.token, d.accountInfo && d.accountInfo.token]) { if (typeof t === 'string' && t.length >= 16 && t.length < 4096) return t; } } } catch (e) {} try { const m = document.cookie.match(/(?:^|;\\s*)passport_token_key=([^;]+)/); if (m) return decodeURIComponent(m[1]); } catch (e) {} return ''; })()"
 }
 
 // Shared chrome styling for interactive statusbar items (matches core).
@@ -1230,6 +1238,9 @@ function TokenPanel({ ctx, qc, data, cfg }) {
       style: { ...TERTIARY, fontSize: '11px', lineHeight: 1.6 },
       children: t('token.loginHint', loginUrl || meta.login_url || '')
     }, 'hint'),
+    providerId === 'longcat'
+      ? jsx('div', { style: { ...TERTIARY, fontSize: '11px', lineHeight: 1.6 }, children: t('token.longcatHint') }, 'lchint')
+      : null,
     data?.errors?.usage ? jsx('div', { style: { ...TERTIARY, fontSize: '11px' }, children: t('token.usageApiError', errText(t, data.errors.usage)) }, 'err') : null
   ] })
 }

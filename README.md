@@ -22,7 +22,7 @@ Right-click the status bar to toggle the chip ("Model usage"):
 | Provider | Credential | Usage | Balance | Limits |
 |---|---|---|---|---|
 | **DeepSeek** | Platform web token (`~/.cache/ds-web-token`) | per model: cost + tokens + requests (billing basis) | `DEEPSEEK_API_KEY` → `api.deepseek.com/user/balance` (topped-up / granted) | Model list reflects the account's usage records |
-| **LongCat** | `passport_token_key` cookie (`~/.cache/longcat-passport-token`) | account-level tokens, last 7 days (**no per-model split**) | token packs: remaining / total / expiry | — |
+| **LongCat** | session token via in-page `/api/v1/user-current` probe (`data.token`), saved to `~/.cache/longcat-passport-token`; `passport_token_key` cookie is HttpOnly (manual paste fallback) | account-level tokens, last 7 days (**no per-model split**) | token packs: remaining / total / expiry | — |
 | **BigModel (Zhipu)** | console `bigmodel_token` (`~/.cache/z-web-token`) | per model: tokens + calls | resource packs: remaining tokens (no cash-balance API) | usage endpoint `/api/monitor/usage/*` requires a Coding Plan account |
 | **MiMo (Xiaomi)** | `XIAOMI_API_KEY` | per model: cost + tokens + requests (official OpenAPI) | `api.xiaomimimo.com/v1/platform/balance` | official API only keeps recent usage; shows 0 when there is none |
 | **Nous Portal (Hermes platform)** | reuses Hermes' own Nous OAuth sign-in (`hermes login`); the plugin never stores the token | — (the account API only exposes credit snapshots) | `paid_service_access` from `/api/oauth/account` (USD: total usable / subscription / purchased) | requires a signed-in Nous Portal account (anonymous/free tier not usable) |
@@ -94,8 +94,10 @@ Nous Portal (Hermes platform) does not use an API key: the plugin reuses Hermes'
 3. Sign in.
 4. The plugin reads the page credential via the declared `preview.executeJavaScript` capability
    (the first read asks for a per-origin script permission — allow once): DeepSeek reads
-   `localStorage.userToken`, BigModel reads cookie `bigmodel_token`, LongCat reads cookie
-   `passport_token_key`. It POSTs the token to the backend, which validates it and saves it with
+   `localStorage.userToken`, BigModel reads cookie `bigmodel_token`, LongCat calls the console's
+   own `/api/v1/user-current` probe inside the signed-in page and takes `data.token` (its
+   `passport_token_key` cookie is HttpOnly and invisible to `document.cookie`; the cookie regex
+   stays as a fallback). It POSTs the token to the backend, which validates it and saves it with
    mode `0600` to a cache file.
 5. If the page credential is an HttpOnly cookie the script cannot read, use "paste a token
    manually" on the details page.
@@ -182,7 +184,7 @@ cp desktop/plugin.js /tmp/chk.mjs && node --check /tmp/chk.mjs
 |---|---|
 | No chip in the status bar | Run `hermes plugins validate .`; confirm the plugin is enabled under Settings → Plugins |
 | Details page says the token is invalid | Open the login page, sign in, "Read page token", or paste the token manually |
-| LongCat token not found | The cookie may be HttpOnly — use "paste a token manually" |
+| LongCat token not found | The reader needs the preview tab signed in at `longcat.chat` (focus it, then "Read page token"). It fetches `data.token` from `/api/v1/user-current` because `passport_token_key` is HttpOnly; if the returned token is rejected, copy `passport_token_key` from a console request's Cookie header and paste it manually |
 | BigModel usage empty | `/api/monitor/usage/*` needs a Coding Plan account; balance only covers resource packs |
 | MiMo shows 0 | The official OpenAPI only keeps recent usage; balance comes from `platform/balance` |
 | Nous Portal shows not signed in | Sign in to Nous Portal through Hermes (`hermes login` / `/login`); the plugin only reuses that session |

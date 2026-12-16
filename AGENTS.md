@@ -88,6 +88,10 @@ hermes-llm-usage/
   压在最小化/最大化/关闭按钮下面。
 - Web Token 读取走 `TOKEN_SCRIPTS`（按 provider id 映射到 `preview.executeJavaScript`
   的单行脚本文本），必须保留「手动粘贴 Token」输入兜底（HttpOnly cookie 场景）。
+- LongCat 的 `passport_token_key` 是 HttpOnly，`document.cookie` 读不到：读取器在已登录的
+  `longcat.chat` 页面里 `fetch('/api/v1/user-current?includeAccountInfo=true')` 取
+  `data.token`（脚本为 async IIFE，Electron executeJavaScript 会 await），Cookie 正则仅兜底；
+  必须先校验 `location.hostname` 匹配 `longcat.chat`，否则在别的预览页上会静默取不到。
 - 配置存 `ctx.storage`：`{provider, model, refreshSeconds}`；默认 `deepseek / "" / 60`。
 - 不引入构建步骤、外部依赖或全局样式注入；`plugin.js` 是单文件 ESM。
 
@@ -197,7 +201,7 @@ repo owner / maintainer 提交，描述里要重复 Disclosure）。规则以对
 |---|---|
 | 详情页右上角按钮被窗口按钮盖住 | portal shell `--titlebar-height`=0；用 `var(--portal-page-top, 3rem)` |
 | BigModel 详情显示 token 失效 | 控制台 token 过期，需重新登录/粘贴；`/api/monitor/usage/*` 仅 Coding Plan 账号可用 |
-| LongCat 读不到 cookie | 可能是 HttpOnly；用详情页「手动粘贴 Token」 |
+| LongCat 读不到 cookie | `passport_token_key` 是 HttpOnly；用 `/api/v1/user-current` 的 `data.token`（需预览页在 longcat.chat 并已登录），兜底手动粘贴 |
 | MiMo 用显示 0 | 官方 OpenAPI 仅统计近期调用；无调用即 0，余额来自 `platform/balance` |
 | chip 不出现 | `plugin.yaml` 版本/字段不合法被拒；跑 `hermes plugins validate .` |
 | 改了 plugin.js 不生效 | 热加载未触发；重建插件目录或 `⌘K → Reload desktop plugins` |
