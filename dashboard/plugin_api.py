@@ -17,6 +17,10 @@ Providers:
 * ``bigmodel`` — console token ``bigmodel_token`` (``~/.cache/z-web-token``) for
   ``open.bigmodel.cn/api/monitor/usage/model-usage`` and
   ``/api/biz/tokenAccounts/list/my`` (resource packages; token balance).
+* ``dashscope`` — 阿里云百炼 / DashScope：RAM AccessKey 对
+  (``ALIBABA_CLOUD_ACCESS_KEY_ID`` / ``..._SECRET``) → BSS OpenAPI
+  ``QueryAccountBalance`` + ``QueryCashCoupons``（账户余额/代金券）。DashScope 的
+  ``sk-`` API Key 没有余额/用量接口；分日用量需要控制台登录态，暂不伪造。
 * ``mimo``     — ``XIAOMI_API_KEY`` for the official MiMo OpenAPI
   ``api.xiaomimimo.com/v1/platform/{balance,usage/daily}``.  Has money cost.
 * ``nous``     — Hermes 平台（Nous Portal）：复用 Hermes 自己的 OAuth 登录与
@@ -43,9 +47,12 @@ there.
 
 from __future__ import annotations
 
+import base64
 import hashlib
+import hmac
 import json
 import os
+import uuid
 import threading
 import time
 import urllib.error
@@ -104,6 +111,16 @@ PROVIDER_META: list[dict[str, Any]] = [
         "login_url": "https://open.bigmodel.cn/finance-center/finance/overview",
         "supports_cost": False,
         "env": None,
+    },
+    {
+        "id": "dashscope",
+        "label": "Aliyun DashScope",
+        "short": "Ali",
+        "auth": "access_key",
+        "login_url": "https://bailian.console.aliyun.com/",
+        "supports_cost": False,
+        "env": "ALIBABA_CLOUD_ACCESS_KEY_ID",
+        "env2": "ALIBABA_CLOUD_ACCESS_KEY_SECRET",
     },
     {
         "id": "mimo",
@@ -189,6 +206,14 @@ _PROVIDER_API_KEYS: dict[str, Any] = {
     "anthropic": "ANTHROPIC_ADMIN_KEY",
 }
 
+# access_key 类服务商：一对 RAM AccessKey（ID + Secret），供 BSS OpenAPI 签名。
+_AK_PAIRS: dict[str, tuple[tuple[str, ...], tuple[str, ...]]] = {
+    "dashscope": (
+        ("ALIBABA_CLOUD_ACCESS_KEY_ID", "ALIYUN_ACCESS_KEY_ID"),
+        ("ALIBABA_CLOUD_ACCESS_KEY_SECRET", "ALIYUN_ACCESS_KEY_SECRET"),
+    ),
+}
+
 
 def _meta(provider: str) -> dict[str, Any]:
     for item in PROVIDER_META:
@@ -228,6 +253,18 @@ def _api_key_for(provider: str) -> str:
         if value:
             return value
     return ""
+
+
+def _ak_for(provider: str) -> tuple[str, str]:
+    spec = _AK_PAIRS.get(provider)
+    if not spec:
+        return "", ""
+    for env_id, env_secret in zip(*spec):
+        ak_id = _secret(env_id)
+        ak_secret = _secret(env_secret)
+        if ak_id and ak_secret:
+            return ak_id, ak_secret
+    return "", ""
 
 
 def _token_file(provider: str) -> Path:
@@ -691,6 +728,108 @@ def _balance_bigmodel(token: str, fresh: bool) -> dict[str, Any]:
             "exhausted_days": None,
         }
     return {"available": None, "infos": [], "tokens": tokens}
+
+
+# ==================================================================== DashScope
+# 阿里云百炼 / DashScope：sk- API Key 没有余额接口，账务只能走 BSS OpenAPI。
+# 这里用一对 RAM AccessKey（只读 BSS）查账户可用额度、现金/信控与代金券余额。
+# 分日用量/免费额度需要控制台登录态（bl/qianwen CLI），当前不伪造。
+
+_ALIYUN_BSS_ENDPOINT = "https://business.aliyuncs.com"
+_ALIYUN_BSS_VERSION = "2017-12-14"
+
+
+def _rpc_encode(value: Any) -> str:
+    return urllib.parse.quote(str(value), safe="~")
+
+
+def _bss_get(action: str, params: dict[str, Any], ak_id: str, ak_secret: str, fresh: bool) -> dict[str, Any]:
+    key = f"dashscope:bss:{action}:{json.dumps(params, sort_keys=True)}:{_sha(ak_id)}"
+    if not fresh:
+        cached = _cache_get(key)
+        if cached is not None:
+            return cached
+    query: dict[str, Any] = {
+        "AccessKeyId": ak_id,
+        "Action": action,
+        "Format": "JSON",
+        "SignatureMethod": "HMAC-SHA1",
+        "SignatureNonce": str(uuid.uuid4()),
+        "SignatureVersion": "1.0",
+        "Timestamp": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+        "Version": _ALIYUN_BSS_VERSION,
+    }
+    for k, v in params.items():
+        if v is not None and v != "":
+            query[k] = v
+    canonical = "&".join(f"{_rpc_encode(k)}={_rpc_encode(query[k])}" for k in sorted(query))
+    string_to_sign = "GET&%2F&" + _rpc_encode(canonical)
+    signature = base64.b64encode(
+        hmac.new(f"{ak_secret}&".encode("utf-8"), string_to_sign.encode("utf-8"), hashlib.sha1).digest()
+    ).decode("ascii")
+    url = f"{_ALIYUN_BSS_ENDPOINT}/?{canonical}&Signature={_rpc_encode(signature)}"
+    status, payload = _http_json(
+        url,
+        {
+            "Accept": "application/json",
+            "User-Agent": _USER_AGENT,
+        },
+    )
+    if status in (401, 403):
+        raise AuthError(f"HTTP {status}")
+    if not isinstance(payload, dict):
+        raise ProviderError(f"BSS 返回了无法解析的响应 (HTTP {status})")
+    if payload.get("Success") is False or payload.get("success") is False:
+        code = str(payload.get("Code") or payload.get("code") or "")
+        msg = str(payload.get("Message") or payload.get("message") or code or "request refused")
+        low = f"{code} {msg}".lower()
+        if (
+            "invalidaccesskey" in low
+            or "signaturedoesnotmatch" in low
+            or "nopermission" in low
+            or "notauthorized" in low
+            or "forbidden" in low
+            or "denied" in low
+        ):
+            raise AuthError(msg)
+        raise ProviderError(f"BSS 平台错误: {msg}")
+    data = payload.get("Data")
+    if data is None:
+        data = payload.get("data")
+    out = {"request_id": payload.get("RequestId") or payload.get("requestId"), "data": data if isinstance(data, dict) else {}}
+    _cache_put(key, out)
+    return out
+
+
+def _balance_dashscope(ak_id: str, ak_secret: str, fresh: bool) -> dict[str, Any]:
+    balance = _bss_get("QueryAccountBalance", {}, ak_id, ak_secret, fresh)["data"]
+    infos = [
+        {
+            "currency": str(balance.get("Currency") or "CNY"),
+            "total": _to_float(balance.get("AvailableAmount")),
+            "topped_up": _to_float(balance.get("AvailableCashAmount")),
+            "granted": _to_float(balance.get("CreditAmount")),
+            "frozen": 0.0,
+        }
+    ]
+    coupons: dict[str, Any] | None = None
+    try:
+        data = _bss_get("QueryCashCoupons", {}, ak_id, ak_secret, fresh)["data"]
+        raw = data.get("CashCoupon") or data.get("CashCoupons") or data.get("Coupon") or []
+        items = raw if isinstance(raw, list) else [raw]
+        available = [
+            c
+            for c in items
+            if isinstance(c, dict) and str(c.get("Status") or "").lower() == "available"
+        ]
+        if available:
+            coupons = {
+                "total": round(sum(_to_float(c.get("Balance")) for c in available), 6),
+                "count": len(available),
+            }
+    except Exception:  # noqa: BLE001 - coupons are optional; keep the account balance
+        coupons = None
+    return {"available": True, "infos": infos, "tokens": None, "coupons": coupons}
 
 
 # =========================================================================== MiMo
@@ -1188,8 +1327,8 @@ def _usage(provider: str, token: str, window: list[date], fresh: bool):
         return _usage_openai(token, window, fresh)
     if provider == "anthropic":
         return _usage_anthropic(token, window, fresh)
-    if provider in ("nous", "moonshot", "siliconflow"):
-        return None  # 这些服务商只提供余额，没有公开的分日用量接口
+    if provider in ("nous", "moonshot", "siliconflow", "dashscope"):
+        return None  # 只提供余额，没有公开的分日用量接口
     raise ProviderError(f"未知服务商: {provider}")
 
 
@@ -1200,6 +1339,9 @@ def _balance(provider: str, token: str, fresh: bool) -> dict[str, Any]:
         return _balance_longcat(token, fresh)
     if provider == "bigmodel":
         return _balance_bigmodel(token, fresh)
+    if provider == "dashscope":
+        ak_id, ak_secret = _ak_for(provider)
+        return _balance_dashscope(ak_id, ak_secret, fresh)
     if provider == "mimo":
         return _balance_mimo(token, fresh)
     if provider == "nous":
@@ -1240,6 +1382,9 @@ def _configured(meta: dict[str, Any]) -> bool:
     auth = meta.get("auth")
     if auth in ("api_key", "admin"):
         return bool(_api_key_for(meta["id"]))
+    if auth == "access_key":
+        ak_id, ak_secret = _ak_for(meta["id"])
+        return bool(ak_id and ak_secret)
     if auth == "oauth":
         return _nous_configured()
     return bool(_load_token(meta["id"]))
@@ -1290,6 +1435,9 @@ def summary(
     auth = meta["auth"]
     if auth in ("api_key", "admin"):
         token = _api_key_for(provider)
+    elif auth == "access_key":
+        ak_id, ak_secret = _ak_for(provider)
+        token = ak_id if (ak_id and ak_secret) else ""
     elif auth == "oauth":
         token = "oauth" if _nous_configured() else ""
     else:
@@ -1298,7 +1446,7 @@ def summary(
 
     if not token:
         out["token"]["valid"] = False
-        missing = "no_api_key" if auth in ("api_key", "admin") else ("no_login" if auth == "oauth" else "no_token")
+        missing = "no_api_key" if auth in ("api_key", "admin", "access_key") else ("no_login" if auth == "oauth" else "no_token")
         out["errors"]["usage"] = missing
         if provider != "deepseek":
             out["errors"]["balance"] = missing
@@ -1419,6 +1567,10 @@ def token_status(provider: str = Query(default="deepseek"), fresh: int = Query(d
     if auth in ("api_key", "admin"):
         token = _api_key_for(provider)
         return {"present": bool(token), "valid": bool(token), "auth": auth}
+    if auth == "access_key":
+        ak_id, ak_secret = _ak_for(provider)
+        ok = bool(ak_id and ak_secret)
+        return {"present": ok, "valid": ok, "auth": auth}
     if auth == "oauth":
         ok = _nous_configured()
         return {"present": ok, "valid": ok, "auth": "oauth"}
@@ -1441,7 +1593,12 @@ def save_token(body: dict[str, Any] = Body(...)) -> dict[str, Any]:
         return {"ok": False, "error": f"未知服务商: {provider}"}
     meta = _meta(provider)
     if meta["auth"] != "web":
-        kind = {"api_key": "API Key", "admin": "Admin Key", "oauth": "OAuth 登录"}.get(meta["auth"], str(meta["auth"]))
+        kind = {
+            "api_key": "API Key",
+            "admin": "Admin Key",
+            "oauth": "OAuth 登录",
+            "access_key": "AccessKey 对",
+        }.get(meta["auth"], str(meta["auth"]))
         return {"ok": False, "error": f"{meta['label']} 使用 {kind}，无需 Web Token"}
 
     token = str(body.get("token") or "").strip()

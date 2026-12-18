@@ -1,11 +1,11 @@
 name: llm-usage
 label: LLM Usage
-version: 2.3.1
-description: Multi-provider LLM usage (today / last 7 days) and balance in the Hermes Desktop status bar (DeepSeek, LongCat, BigModel, MiMo, Nous Portal, OpenRouter, Moonshot Kimi, SiliconFlow, OpenAI, Anthropic).
+version: 2.4.0
+description: Multi-provider LLM usage (today / last 7 days) and balance in the Hermes Desktop status bar (DeepSeek, LongCat, BigModel, Aliyun DashScope, MiMo, Nous Portal, OpenRouter, Moonshot Kimi, SiliconFlow, OpenAI, Anthropic).
 author: Alice
 manifest_version: 2
 license: MIT
-tags: [desktop, usage, balance, deepseek, longcat, bigmodel, mimo, nous, openrouter, moonshot, siliconflow, openai, anthropic]
+tags: [desktop, usage, balance, deepseek, longcat, bigmodel, dashscope, bailian, qwen, mimo, nous, openrouter, moonshot, siliconflow, openai, anthropic]
 requires_hermes: ">=1.0.4"
 capabilities: []
 provides_tools: []
@@ -13,6 +13,12 @@ provides_hooks: []
 optional_env:
   - name: DEEPSEEK_API_KEY
     description: "DeepSeek 开放平台 API Key（查询账户余额）"
+    secret: true
+  - name: ALIBABA_CLOUD_ACCESS_KEY_ID
+    description: "阿里云 RAM AccessKey ID（只读 BSS：查询百炼/DashScope 账户余额与代金券）"
+    secret: true
+  - name: ALIBABA_CLOUD_ACCESS_KEY_SECRET
+    description: "阿里云 RAM AccessKey Secret（与上面的 ID 成对）"
     secret: true
   - name: XIAOMI_API_KEY
     description: "小米 MiMo 开放平台 API Key（查询用量与余额）"

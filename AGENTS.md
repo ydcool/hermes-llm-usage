@@ -36,8 +36,9 @@ hermes-llm-usage/
 
 - `PROVIDER_META` 是唯一服务商注册表（`id/label/short/auth/login_url/supports_cost/env`），
   `checks` 与前端都从它来。**不要**在别处新增硬编码的服务商列表。
-  `auth` 四种：`web`（页面 Token 缓存文件）、`api_key`（Hermes secret）、`admin`（管理员
-  Key，同样走 secret）、`oauth`（复用 Hermes 自身登录，如 Nous Portal）。
+  `auth` 五种：`web`（页面 Token 缓存文件）、`api_key`（Hermes secret）、`admin`（管理员
+  Key，同样走 secret）、`access_key`（一对 RAM AccessKey，如 DashScope 走 BSS）、`oauth`
+  （复用 Hermes 自身登录，如 Nous Portal）。
 - `_TOKEN_SPECS`：web 类 token 的缓存文件名 + `*_TOKEN` / `*_TOKEN_FILE` 环境变量覆盖。
 - `_PROVIDER_API_KEYS`：api_key/admin 类服务商 → secret 名（字符串或候选名元组，经
   `_secret()` / Hermes secret scope 解析）。`_PROVIDER_META[i]["env"]` 同步下发给前端做提示。
@@ -97,7 +98,7 @@ hermes-llm-usage/
 
 ## 新增服务商 checklist
 
-1. `dashboard/plugin_api.py`：在 `PROVIDER_META` 加一项（选定 `auth`：web / api_key / admin /
+1. `dashboard/plugin_api.py`：在 `PROVIDER_META` 加一项（选定 `auth`：web / api_key / admin / access_key /
    oauth，填 `env`）；写 `_usage_<id>()` / `_balance_<id>()`，在 `_usage()` / `_balance()` /
    `_validate_web_token()` 分派；web 类加到 `_TOKEN_SPECS`，api_key/admin 类加到
    `_PROVIDER_API_KEYS`（支持候选名元组）；只有余额的返回 `_usage → None`。

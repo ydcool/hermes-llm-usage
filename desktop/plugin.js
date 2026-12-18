@@ -70,6 +70,8 @@ const MESSAGES = {
     balance: {
       topupGranted: (topped, granted) => `Top-up ${topped} · Granted ${granted}`,
       total: v => `Total ${v}`,
+      frozen: v => `Frozen ${v}`,
+      coupons: (total, count) => `Coupons ${total} · ${count}`,
       expire: v => `Expires ${v}`,
       dailyAvg: v => `Daily avg ${v}`,
       exhaustedDays: n => `~${n} days left`,
@@ -127,6 +129,7 @@ const MESSAGES = {
     models: { nonePerModel: 'No per-model usage for this provider' },
     token: {
       label: label => `${label} Token`,
+      kindAccessKey: 'AccessKey',
       kindAccount: 'Account',
       loggedIn: 'Signed in (Hermes OAuth)',
       notLoggedIn: 'Not signed in',
@@ -137,6 +140,7 @@ const MESSAGES = {
         "Uses Hermes' own Nous Portal sign-in (hermes login / /login); Hermes manages the credential — this plugin neither reads nor stores it.",
       hintConfigured: (env, extra) => `This provider uses ${env} for usage/balance — no login needed.${extra}`,
       hintMissing: (env, orKey) => `Set ${env}${orKey} in Hermes' .env and restart the gateway.`,
+      akHint: (id, secret) => `Set both ${id} and ${secret} in Hermes' .env (a RAM user with read-only BSS access), then restart the gateway. A DashScope sk- key has no balance API.`,
       orKey: ' (or OPENROUTER_MANAGEMENT_KEY)',
       statusInvalid: 'Invalid / expired',
       statusValid: 'Valid',
@@ -201,6 +205,8 @@ const MESSAGES = {
     balance: {
       topupGranted: (topped, granted) => `充值 ${topped} · 赠送 ${granted}`,
       total: v => `总额 ${v}`,
+      frozen: v => `冻结 ${v}`,
+      coupons: (total, count) => `代金券 ${total} · ${count} 张`,
       expire: v => `到期 ${v}`,
       dailyAvg: v => `日均 ${v}`,
       exhaustedDays: n => `约 ${n} 天`,
@@ -257,6 +263,7 @@ const MESSAGES = {
     models: { nonePerModel: '该服务商无分模型用量' },
     token: {
       label: label => `${label} Token`,
+      kindAccessKey: 'AccessKey',
       kindAccount: '账号',
       loggedIn: '已登录（Hermes OAuth）',
       notLoggedIn: '未登录',
@@ -266,6 +273,7 @@ const MESSAGES = {
       hintOauth: '使用 Hermes 自带的 Nous Portal 登录（hermes login / /login）；凭据由 Hermes 管理，插件不读取也不保存。',
       hintConfigured: (env, extra) => `该服务商使用 ${env} 查询用量/余额，无需登录。${extra}`,
       hintMissing: (env, orKey) => `在 Hermes 的 .env 中配置 ${env}${orKey} 后重启 gateway。`,
+      akHint: (id, secret) => `在 Hermes 的 .env 中同时配置 ${id} 与 ${secret}（RAM 用户，只读 BSS 权限）后重启 gateway。DashScope 的 sk- Key 没有余额接口。`,
       orKey: '（或 OPENROUTER_MANAGEMENT_KEY）',
       statusInvalid: '无效 / 已过期',
       statusValid: '有效',
@@ -346,6 +354,7 @@ const FALLBACK_PROVIDERS = [
   { id: 'deepseek', label: 'DeepSeek', short: 'DS', auth: 'web', login_url: 'https://platform.deepseek.com/usage', supports_cost: true, env: 'DEEPSEEK_API_KEY' },
   { id: 'longcat', label: 'LongCat', short: 'LC', auth: 'web', login_url: 'https://longcat.chat/platform/usage', supports_cost: false, env: null },
   { id: 'bigmodel', label: 'BigModel', short: 'GLM', auth: 'web', login_url: 'https://open.bigmodel.cn/finance-center/finance/overview', supports_cost: false, env: null },
+  { id: 'dashscope', label: 'Aliyun DashScope', short: 'Ali', auth: 'access_key', login_url: 'https://bailian.console.aliyun.com/', supports_cost: false, env: 'ALIBABA_CLOUD_ACCESS_KEY_ID', env2: 'ALIBABA_CLOUD_ACCESS_KEY_SECRET' },
   { id: 'mimo', label: 'MiMo', short: 'MiMo', auth: 'api_key', login_url: null, supports_cost: true, env: 'XIAOMI_API_KEY' },
   { id: 'nous', label: 'Nous Portal', short: 'Nous', auth: 'oauth', login_url: 'https://portal.nousresearch.com/billing', supports_cost: true, env: null },
   { id: 'openrouter', label: 'OpenRouter', short: 'OR', auth: 'api_key', login_url: null, supports_cost: true, env: 'OPENROUTER_API_KEY' },
@@ -524,9 +533,14 @@ function balanceView(balance, t) {
   const info = Array.isArray(balance.infos) && balance.infos.length ? balance.infos[0] : null
   if (info) {
     const cur = info.currency || 'CNY'
+    const parts = [t('balance.topupGranted', fmtMoney(info.topped_up, cur), fmtMoney(info.granted, cur))]
+    const coupons = balance.coupons
+    if (coupons && coupons.total !== null && coupons.total !== undefined) {
+      parts.push(t('balance.coupons', fmtMoney(coupons.total, cur), coupons.count || 0))
+    }
     return {
       main: fmtMoney(info.total, cur),
-      detail: t('balance.topupGranted', fmtMoney(info.topped_up, cur), fmtMoney(info.granted, cur)),
+      detail: parts.join(' · '),
       short: fmtMoney(info.total, cur)
     }
   }
@@ -1157,9 +1171,17 @@ function TokenPanel({ ctx, qc, data, cfg }) {
   if (!isWeb) {
     const isOauth = meta.auth === 'oauth'
     const isAdmin = meta.auth === 'admin'
+    const isAccessKey = meta.auth === 'access_key'
     const envName = meta.env || ''
+    const envName2 = meta.env2 || ''
     const present = !!(token && token.present)
-    const kindLabel = isOauth ? t('token.kindAccount') : isAdmin ? 'Admin Key' : 'API Key'
+    const kindLabel = isOauth
+      ? t('token.kindAccount')
+      : isAccessKey
+        ? t('token.kindAccessKey')
+        : isAdmin
+          ? 'Admin Key'
+          : 'API Key'
     const statusText = isOauth
       ? present
         ? t('token.loggedIn')
@@ -1170,9 +1192,11 @@ function TokenPanel({ ctx, qc, data, cfg }) {
     const extra = meta.id === 'openrouter' ? t('token.orExtra') : ''
     const hint = isOauth
       ? t('token.hintOauth')
-      : present
-        ? t('token.hintConfigured', envName || kindLabel, extra)
-        : t('token.hintMissing', envName, meta.id === 'openrouter' ? t('token.orKey') : '')
+      : isAccessKey
+        ? t('token.akHint', envName, envName2)
+        : present
+          ? t('token.hintConfigured', envName || kindLabel, extra)
+          : t('token.hintMissing', envName, meta.id === 'openrouter' ? t('token.orKey') : '')
     return jsxs('div', { style: { ...CARD_STYLE, display: 'flex', flexDirection: 'column', gap: '8px' }, children: [
       jsxs('div', { style: { display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }, children: [
         jsx('span', { style: TERTIARY, children: `${meta.label} ${kindLabel}` }, 'k'),

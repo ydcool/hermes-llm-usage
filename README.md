@@ -24,6 +24,7 @@ Right-click the status bar to toggle the chip ("Model usage"):
 | **DeepSeek** | Platform web token (`~/.cache/ds-web-token`) | per model: cost + tokens + requests (billing basis) | `DEEPSEEK_API_KEY` → `api.deepseek.com/user/balance` (topped-up / granted) | Model list reflects the account's usage records |
 | **LongCat** | session token via in-page `/api/v1/user-current` probe (`data.token`), saved to `~/.cache/longcat-passport-token`; `passport_token_key` cookie is HttpOnly (manual paste fallback) | account-level tokens, last 7 days (**no per-model split**) | token packs: remaining / total / expiry | — |
 | **BigModel (Zhipu)** | console `bigmodel_token` (`~/.cache/z-web-token`) | per model: tokens + calls | resource packs: remaining tokens (no cash-balance API) | usage endpoint `/api/monitor/usage/*` requires a Coding Plan account |
+| **Aliyun DashScope (百炼)** | RAM AccessKey pair `ALIBABA_CLOUD_ACCESS_KEY_ID` / `ALIBABA_CLOUD_ACCESS_KEY_SECRET` (read-only BSS) | — (the `sk-` API key has no usage/billing API) | BSS `QueryAccountBalance`: available / cash / credit; `QueryCashCoupons`: available coupons | a DashScope `sk-` key cannot query any balance; only an Aliyun AccessKey with `bss:DescribeAcccount` + `bss:DescribeCoupons` can |
 | **MiMo (Xiaomi)** | `XIAOMI_API_KEY` | per model: cost + tokens + requests (official OpenAPI) | `api.xiaomimimo.com/v1/platform/balance` | official API only keeps recent usage; shows 0 when there is none |
 | **Nous Portal (Hermes platform)** | reuses Hermes' own Nous OAuth sign-in (`hermes login`); the plugin never stores the token | — (the account API only exposes credit snapshots) | `paid_service_access` from `/api/oauth/account` (USD: total usable / subscription / purchased) | requires a signed-in Nous Portal account (anonymous/free tier not usable) |
 | **OpenRouter** | `OPENROUTER_API_KEY`; optional `OPENROUTER_MANAGEMENT_KEY` | management key: `/api/v1/activity` per-day per-model (USD + tokens + requests); plain key: `usage_daily` from `/api/v1/key` | management key `/api/v1/credits` (remaining = credits − usage); plain key falls back to `/api/v1/key` `limit_remaining` | a plain key only exposes today's cost, no per-day/per-model detail |
@@ -101,6 +102,9 @@ Nous Portal (Hermes platform) does not use an API key: the plugin reuses Hermes'
    mode `0600` to a cache file.
 5. If the page credential is an HttpOnly cookie the script cannot read, use "paste a token
    manually" on the details page.
+6. Aliyun DashScope does not use a page token: set the RAM AccessKey pair
+   (`ALIBABA_CLOUD_ACCESS_KEY_ID` / `ALIBABA_CLOUD_ACCESS_KEY_SECRET`) in Hermes' `.env`.
+   DashScope's own `sk-` API key has no balance or usage endpoint.
 
 Storage: provider / model / refresh interval live in the plugin's `ctx.storage`. Web tokens live in
 `~/.cache/{ds-web-token,longcat-passport-token,z-web-token}` and can be overridden with
@@ -185,6 +189,7 @@ cp desktop/plugin.js /tmp/chk.mjs && node --check /tmp/chk.mjs
 | No chip in the status bar | Run `hermes plugins validate .`; confirm the plugin is enabled under Settings → Plugins |
 | Details page says the token is invalid | Open the login page, sign in, "Read page token", or paste the token manually |
 | LongCat token not found | The reader needs the preview tab signed in at `longcat.chat` (focus it, then "Read page token"). It fetches `data.token` from `/api/v1/user-current` because `passport_token_key` is HttpOnly; if the returned token is rejected, copy `passport_token_key` from a console request's Cookie header and paste it manually |
+| DashScope shows not configured | Set both `ALIBABA_CLOUD_ACCESS_KEY_ID` and `ALIBABA_CLOUD_ACCESS_KEY_SECRET` (RAM user with `AliyunBSSReadOnlyAccess`); a DashScope `sk-` key cannot query balance |
 | BigModel usage empty | `/api/monitor/usage/*` needs a Coding Plan account; balance only covers resource packs |
 | MiMo shows 0 | The official OpenAPI only keeps recent usage; balance comes from `platform/balance` |
 | Nous Portal shows not signed in | Sign in to Nous Portal through Hermes (`hermes login` / `/login`); the plugin only reuses that session |

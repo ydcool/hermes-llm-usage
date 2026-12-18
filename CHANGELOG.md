@@ -2,6 +2,16 @@
 
 本项目遵循语义化版本（`plugin.yaml` / `dashboard/manifest.json` / 本文三处同步）。
 
+## 2.4.0 — 2026-12-18
+
+- 新增 Aliyun DashScope（百炼）服务商：账户余额（可用/现金/信控）与代金券余额，
+  走阿里云 BSS OpenAPI `QueryAccountBalance` + `QueryCashCoupons`（RPC HMAC-SHA1 签名）
+- 新增 `access_key` 鉴权类型：RAM AccessKey 对（`ALIBABA_CLOUD_ACCESS_KEY_ID` /
+  `ALIBABA_CLOUD_ACCESS_KEY_SECRET`），需只读 BSS 权限；DashScope 的 `sk-` API Key
+  本身没有余额/用量查询接口，详情页会明确提示
+- 余额卡片在原有「充值/赠送」后追加代金券合计与张数（i18n `balance.coupons`）
+- README / AGENTS 同步；version 2.4.0
+
 ## 2.3.1 — 2026-12-16
 
 - 修复 LongCat「读取页面 Token」一直取不到：`passport_token_key` 是 HttpOnly，

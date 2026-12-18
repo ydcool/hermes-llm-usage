@@ -20,6 +20,7 @@ Hermes Desktop 插件（id: `llm-usage`）：在状态栏显示多家 **LLM 服�
 | **DeepSeek** | 平台 Web Token（`~/.cache/ds-web-token`） | 按模型：金额 + tokens + 请求数（官方计费口径） | `DEEPSEEK_API_KEY` → `api.deepseek.com/user/balance`（充值/赠送分项） | 模型取决于账户实际用量记录 |
 | **LongCat** | 页面内 `/api/v1/user-current` 探针取 `data.token`（存 `~/.cache/longcat-passport-token`）；`passport_token_key` 是 HttpOnly（可手动粘贴兜底） | 账号级 tokens（近 7 日，**无分模型**） | token 资源包剩余 / 总额 / 到期 | — |
 | **BigModel（智谱）** | 控制台 `bigmodel_token`（`~/.cache/z-web-token`） | 按模型 tokens + 调用次数 | 资源包剩余 tokens（无现金余额接口） | 用量接口 `/api/monitor/usage/*` 仅 Coding Plan 账号可用 |
+| **Aliyun DashScope（百炼）** | RAM AccessKey 对 `ALIBABA_CLOUD_ACCESS_KEY_ID` / `ALIBABA_CLOUD_ACCESS_KEY_SECRET`（只读 BSS） | —（`sk-` API Key 没有用量/账单接口） | BSS `QueryAccountBalance`（可用 / 现金 / 信控）+ `QueryCashCoupons`（可用代金券） | DashScope 的 `sk-` Key 查不到余额；需阿里云 AccessKey 且具备 `bss:DescribeAcccount` + `bss:DescribeCoupons` |
 | **MiMo（小米）** | `XIAOMI_API_KEY` | 按模型：金额 + tokens + 请求数（官方 OpenAPI） | `api.xiaomimimo.com/v1/platform/balance` | 官方仅保留近期调用记录，无调用即显示 0 |
 | **Nous Portal（Hermes 平台）** | 复用 Hermes 自己的 Nous OAuth 登录（`hermes login`），插件不保存令牌 | 无分日用量（Portal 账户接口只有额度快照） | `/api/oauth/account` 的 `paid_service_access`（USD：总可用 / 订阅 / 充值） | 需 Hermes 已登录 Nous Portal 账号（匿名/免费层不可用） |
 | **OpenRouter** | `OPENROUTER_API_KEY`；可选 `OPENROUTER_MANAGEMENT_KEY` | 管理密钥：`/api/v1/activity` 分日分模型（USD 花费 + tokens + 请求数）；普通 key：`/api/v1/key` 的今日花费 | 管理密钥 `/api/v1/credits`（剩余 = 充值 - 已用）；普通 key 退回 `/api/v1/key` 的 `limit_remaining` | 普通 key 只能拿到今日花费，没有分日/模型明细 |
@@ -94,6 +95,9 @@ desktop 半保存后几秒内热加载；如果没有出现，`⌘K` → **Reloa
    `data.token`（其 `passport_token_key` Cookie 是 HttpOnly，`document.cookie` 读不到；保留
    Cookie 正则兜底）——检测到后 `POST /token` 交给后端校验，通过后以 `0600` 保存到缓存文件
 5. 若页面凭据是 HttpOnly Cookie 读不到，可在详情页「手动粘贴 Token」保存
+6. Aliyun DashScope 不走页面 Token：在 Hermes 的 `.env` 配置 RAM AccessKey 对
+   （`ALIBABA_CLOUD_ACCESS_KEY_ID` / `ALIBABA_CLOUD_ACCESS_KEY_SECRET`）。DashScope 的
+   `sk-` API Key 没有余额/用量接口，只有 BSS 能查
 
 存储位置：服务商 / 模型 / 刷新间隔存于插件命名空间 `ctx.storage`；Web Token 存于
 `~/.cache/{ds-web-token,longcat-passport-token,z-web-token}`，可分别用
@@ -174,6 +178,7 @@ cp desktop/plugin.js /tmp/chk.mjs && node --check /tmp/chk.mjs
 | 状态栏没有 chip | 跑 `hermes plugins validate .` 看清单/入口是否合法；确认插件在 Settings → Plugins 中已启用 |
 | 详情页显示 Token 失效 | 点「打开登录页」重新登录后「读取页面 Token」，或「手动粘贴 Token」 |
 | LongCat 读不到 Token | 需要预览页停在已登录的 `longcat.chat`（聚焦该 tab 后点「读取页面 Token」）。读取器通过 `/api/v1/user-current` 取 `data.token`（`passport_token_key` 是 HttpOnly）；若返回的 token 被后端判无效，可从控制台请求的 Cookie 头复制 `passport_token_key` 手动粘贴 |
+| DashScope 显示未配置 | 同时配置 `ALIBABA_CLOUD_ACCESS_KEY_ID` 与 `ALIBABA_CLOUD_ACCESS_KEY_SECRET`（RAM 用户挂 `AliyunBSSReadOnlyAccess`）；DashScope 的 `sk-` Key 查不了余额 |
 | BigModel 用量为空 | `/api/monitor/usage/*` 仅 Coding Plan 账号可用；余额只取资源包 |
 | MiMo 显示 0 | 官方 OpenAPI 只统计近期调用，无调用即 0；余额看 `platform/balance` |
 | Nous Portal 显示未登录 | 先在 Hermes 里登录 Nous Portal（`hermes login` / `/login`）；插件复用该登录态 |
