@@ -2,6 +2,14 @@
 
 本项目遵循语义化版本（`plugin.yaml` / `dashboard/manifest.json` / 本文三处同步）。
 
+## 2.4.1 — 2026-12-19
+
+- 修正 LongCat 每日免费额度未读取：余额改为「每日免费模型额度 + Token 资源包」合并
+  - `GET /api/pay/commercial/free-model/access` → `data.models[].totalQuota / remainingQuota`
+  - `token-packs/summary` 无资源包时 `currentLot: null` 不再导致余额空白
+- 余额详情增加「每日免费 x / y」「资源包 x / y」「每日 00:00（北京时间）重置」；i18n 同步
+- AGENTS / README / version 2.4.1
+
 ## 2.4.0 — 2026-12-18
 
 - 新增 Aliyun DashScope（百炼）服务商：账户余额（可用/现金/信控）与代金券余额，

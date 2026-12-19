@@ -564,6 +564,40 @@ def _lcat_post(path: str, token: str, fresh: bool, body: dict[str, Any] | None =
     return data
 
 
+def _lcat_get(path: str, token: str, fresh: bool, params: dict[str, Any] | None = None) -> Any:
+    query = urllib.parse.urlencode(params) if params else ""
+    url = f"{_LCAT_BASE}{path}" + (f"?{query}" if query else "")
+    key = f"longcat:GET:{path}:{query}:{_sha(token)}"
+    if not fresh:
+        cached = _cache_get(key)
+        if cached is not None:
+            return cached
+    status, payload = _http_json(
+        url,
+        {
+            "Cookie": f"passport_token_key={token}",
+            "Accept": "application/json",
+            "User-Agent": _USER_AGENT,
+        },
+    )
+    if status in (401, 403):
+        raise AuthError(f"HTTP {status}")
+    if not isinstance(payload, dict):
+        raise ProviderError(f"LongCat 返回了无法解析的响应 (HTTP {status})")
+    code = payload.get("code")
+    if code != 0:
+        msg = str(payload.get("msg") or f"code={code}")
+        low = msg.lower()
+        if code in (401, 403) or "登录" in msg or "token" in low or "passport" in low:
+            raise AuthError(msg)
+        raise ProviderError(f"LongCat 平台错误: {msg}")
+    data = payload.get("data")
+    if data is None:
+        raise ProviderError("LongCat 平台返回空数据")
+    _cache_put(key, data)
+    return data
+
+
 def _usage_longcat(token: str, window: list[date], fresh: bool):
     data = _lcat_post("/api/pay/quota/metering/token-usage/overview", token, fresh)
     daymap: dict[str, dict[str, dict[str, Any]]] = {}
@@ -585,9 +619,9 @@ def _balance_longcat(token: str, fresh: bool) -> dict[str, Any]:
     data = _lcat_post("/api/pay/quota/metering/token-packs/summary", token, fresh)
     lot = data.get("currentLot") if isinstance(data, dict) else None
     estimate = data.get("estimate") if isinstance(data, dict) else None
-    tokens = None
+    pack = None
     if isinstance(lot, dict) and lot:
-        tokens = {
+        pack = {
             "remaining": _to_int(lot.get("remainingToken")),
             "total": _to_int(lot.get("totalToken")),
             "consumed": _to_int(lot.get("consumedToken")),
@@ -605,6 +639,57 @@ def _balance_longcat(token: str, fresh: bool) -> dict[str, Any]:
                 else None
             ),
         }
+
+    free = None
+    try:
+        fdata = _lcat_get("/api/pay/commercial/free-model/access", token, fresh)
+        models = []
+        for item in (fdata.get("models") or []) if isinstance(fdata, dict) else []:
+            if not isinstance(item, dict):
+                continue
+            total = _to_int(item.get("totalQuota"))
+            remaining = _to_int(item.get("remainingQuota"))
+            if total is None and remaining is None:
+                continue
+            models.append(
+                {
+                    "model": str(item.get("modelId") or ""),
+                    "total": total,
+                    "remaining": remaining,
+                }
+            )
+        if models:
+            free = {
+                "total": sum(m["total"] or 0 for m in models),
+                "remaining": sum(m["remaining"] or 0 for m in models),
+                "models": models,
+            }
+    except AuthError:
+        raise
+    except Exception:  # noqa: BLE001 - free quota is optional; keep pack data
+        free = None
+
+    if not free and not pack:
+        return {"available": None, "infos": [], "tokens": None}
+
+    free_total = (free or {}).get("total") or 0
+    free_remaining = (free or {}).get("remaining") or 0
+    pack_total = (pack or {}).get("total") or 0
+    pack_remaining = (pack or {}).get("remaining") or 0
+    total = free_total + pack_total
+    remaining = free_remaining + pack_remaining
+    tokens = {
+        "remaining": remaining,
+        "total": total,
+        "consumed": max(total - remaining, 0),
+        "expire": (pack or {}).get("expire"),
+        "source": None,
+        "status": (pack or {}).get("status"),
+        "daily_avg": (pack or {}).get("daily_avg"),
+        "exhausted_days": (pack or {}).get("exhausted_days"),
+        "free": free,
+        "pack": pack,
+    }
     return {"available": None, "infos": [], "tokens": tokens}
 
 

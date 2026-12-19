@@ -72,6 +72,9 @@ const MESSAGES = {
       total: v => `Total ${v}`,
       frozen: v => `Frozen ${v}`,
       coupons: (total, count) => `Coupons ${total} · ${count}`,
+      freeQuota: (remaining, total) => `Daily free ${remaining} / ${total}`,
+      packQuota: (remaining, total) => `Token packs ${remaining} / ${total}`,
+      resetDaily: 'Free quota resets 00:00 (UTC+8)',
       expire: v => `Expires ${v}`,
       dailyAvg: v => `Daily avg ${v}`,
       exhaustedDays: n => `~${n} days left`,
@@ -207,6 +210,9 @@ const MESSAGES = {
       total: v => `总额 ${v}`,
       frozen: v => `冻结 ${v}`,
       coupons: (total, count) => `代金券 ${total} · ${count} 张`,
+      freeQuota: (remaining, total) => `每日免费 ${remaining} / ${total}`,
+      packQuota: (remaining, total) => `资源包 ${remaining} / ${total}`,
+      resetDaily: '免费额度每日 00:00（北京时间）重置',
       expire: v => `到期 ${v}`,
       dailyAvg: v => `日均 ${v}`,
       exhaustedDays: n => `约 ${n} 天`,
@@ -547,8 +553,15 @@ function balanceView(balance, t) {
   const tokens = balance.tokens
   if (tokens && (tokens.remaining !== null || tokens.total !== null)) {
     const parts = []
+    if (tokens.free) {
+      parts.push(t('balance.freeQuota', fmtTokens(tokens.free.remaining), fmtTokens(tokens.free.total)))
+    }
+    if (tokens.pack) {
+      parts.push(t('balance.packQuota', fmtTokens(tokens.pack.remaining), fmtTokens(tokens.pack.total)))
+    }
     if (tokens.total) parts.push(t('balance.total', fmtTokens(tokens.total)))
     else if (tokens.source) parts.push(String(tokens.source))
+    if (tokens.free) parts.push(t('balance.resetDaily'))
     if (tokens.expire) parts.push(t('balance.expire', String(tokens.expire).slice(0, 16)))
     if (tokens.daily_avg) parts.push(t('balance.dailyAvg', fmtTokens(tokens.daily_avg)))
     if (tokens.exhausted_days !== null && tokens.exhausted_days !== undefined) {

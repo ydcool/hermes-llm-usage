@@ -18,7 +18,7 @@ Hermes Desktop 插件（id: `llm-usage`）：在状态栏显示多家 **LLM 服�
 | 服务商 | 鉴权 | 用量口径 | 余额口径 | 限制 |
 |---|---|---|---|---|
 | **DeepSeek** | 平台 Web Token（`~/.cache/ds-web-token`） | 按模型：金额 + tokens + 请求数（官方计费口径） | `DEEPSEEK_API_KEY` → `api.deepseek.com/user/balance`（充值/赠送分项） | 模型取决于账户实际用量记录 |
-| **LongCat** | 页面内 `/api/v1/user-current` 探针取 `data.token`（存 `~/.cache/longcat-passport-token`）；`passport_token_key` 是 HttpOnly（可手动粘贴兜底） | 账号级 tokens（近 7 日，**无分模型**） | token 资源包剩余 / 总额 / 到期 | — |
+| **LongCat** | 页面内 `/api/v1/user-current` 探针取 `data.token`（存 `~/.cache/longcat-passport-token`）；`passport_token_key` 是 HttpOnly（可手动粘贴兜底） | 账号级 tokens（近 7 日，**无分模型**） | 每日免费模型额度（`/api/pay/commercial/free-model/access`）+ token 资源包剩余 / 总额 / 到期，合计展示 | — |
 | **BigModel（智谱）** | 控制台 `bigmodel_token`（`~/.cache/z-web-token`） | 按模型 tokens + 调用次数 | 资源包剩余 tokens（无现金余额接口） | 用量接口 `/api/monitor/usage/*` 仅 Coding Plan 账号可用 |
 | **Aliyun DashScope（百炼）** | RAM AccessKey 对 `ALIBABA_CLOUD_ACCESS_KEY_ID` / `ALIBABA_CLOUD_ACCESS_KEY_SECRET`（只读 BSS） | —（`sk-` API Key 没有用量/账单接口） | BSS `QueryAccountBalance`（可用 / 现金 / 信控）+ `QueryCashCoupons`（可用代金券） | DashScope 的 `sk-` Key 查不到余额；需阿里云 AccessKey 且具备 `bss:DescribeAcccount` + `bss:DescribeCoupons` |
 | **MiMo（小米）** | `XIAOMI_API_KEY` | 按模型：金额 + tokens + 请求数（官方 OpenAPI） | `api.xiaomimimo.com/v1/platform/balance` | 官方仅保留近期调用记录，无调用即显示 0 |

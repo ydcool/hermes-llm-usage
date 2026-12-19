@@ -202,6 +202,7 @@ repo owner / maintainer 提交，描述里要重复 Disclosure）。规则以对
 |---|---|
 | 详情页右上角按钮被窗口按钮盖住 | portal shell `--titlebar-height`=0；用 `var(--portal-page-top, 3rem)` |
 | BigModel 详情显示 token 失效 | 控制台 token 过期，需重新登录/粘贴；`/api/monitor/usage/*` 仅 Coding Plan 账号可用 |
+| LongCat 余额显示旧资源包 | 现在余额 = 每日免费模型额度（`GET /api/pay/commercial/free-model/access`，`data.models[].totalQuota/remainingQuota`）+ token 资源包；`token-packs/summary` 无包时 `currentLot` 为 null |
 | LongCat 读不到 cookie | `passport_token_key` 是 HttpOnly；用 `/api/v1/user-current` 的 `data.token`（需预览页在 longcat.chat 并已登录），兜底手动粘贴 |
 | MiMo 用显示 0 | 官方 OpenAPI 仅统计近期调用；无调用即 0，余额来自 `platform/balance` |
 | chip 不出现 | `plugin.yaml` 版本/字段不合法被拒；跑 `hermes plugins validate .` |
